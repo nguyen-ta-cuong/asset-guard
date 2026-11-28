@@ -3,6 +3,10 @@
 Each image is reduced to a 9x9 grid of premultiplied brightness and of alpha. The
 fingerprint records, for every pair of neighbouring cells, whether the value falls,
 rises, or stays flat. Two fingerprints are compared by counting differing bits.
+
+Separately drawn scales of antialiased art are often beyond the threshold, so files of
+equal pixel size are compared whenever two image sets both have one; a variant's
+smallest usable PNG is always compared too (best-effort across scales).
 """
 
 from collections import defaultdict
@@ -43,6 +47,11 @@ class _Entry(NamedTuple):
     mark: Fingerprint
 
 
+class _Candidate(NamedTuple):
+    file: Path
+    size: tuple[int, int]
+
+
 def find_similar_images(
     image_sets: Sequence[ImagesetFiles],
     duplicate_images: Sequence[DuplicateImage],
@@ -51,23 +60,18 @@ def find_similar_images(
 ) -> tuple[list[SimilarImagePair], int]:
     """Pair image sets whose PNGs look alike; also return how many sets were compared."""
     ordered = sorted(image_sets, key=lambda item: (item.asset_name, str(item.path)))
-    entries = [
-        _Entry(owner, file, mark)
-        for owner, image_set in enumerate(ordered)
-        for file, mark in _representatives(image_set)
-    ]
+    entries = _fingerprinted_entries(ordered)
     linked = _linked_owners(ordered, duplicate_images)
     best: dict[tuple[int, int], tuple[int, str, str, _Entry, _Entry]] = {}
     for position, first in enumerate(entries):
+        bits = first.mark.bits
         for second in entries[position + 1 :]:
-            gap = distance(first.mark, second.mark)
+            # Hot loop (n² / 2 pairs): `distance` inlined, cheap rejections first.
+            gap = (bits ^ second.mark.bits).bit_count()
+            if gap > threshold or first.owner == second.owner:
+                continue
             pair = (first.owner, second.owner)
-            if (
-                gap > threshold
-                or first.owner == second.owner
-                or pair in linked
-                or not comparable(first.mark, second.mark)
-            ):
+            if pair in linked or not comparable(first.mark, second.mark):
                 continue
             candidate = (gap, str(first.file), str(second.file), first, second)
             if pair not in best or candidate[:3] < best[pair][:3]:
@@ -98,30 +102,64 @@ def _describe(image_set: ImagesetFiles, entry: _Entry) -> SimilarImage:
     )
 
 
-def _representatives(image_set: ImagesetFiles) -> list[tuple[Path, Fingerprint]]:
-    found: dict[Path, Fingerprint] = {}
-    for files in image_set.variants:
-        chosen = _representative(files)
-        if chosen is not None:
-            found.setdefault(*chosen)
-    return sorted(found.items(), key=lambda item: str(item[0]))
+def _fingerprinted_entries(ordered: Sequence[ImagesetFiles]) -> list[_Entry]:
+    """Fingerprint the PNGs worth comparing, at most once per file on disk.
+
+    Per variant: the smallest PNG that has a fingerprint (flat or broken files fall through
+    to the next size), plus every PNG whose exact size another image set also has, so a
+    re-export is compared like with like even when the two scale lists differ. Larger
+    files of a size no other set has are never decoded.
+    """
+    candidates = [[_candidates(files) for files in item.variants] for item in ordered]
+    shared = _sizes_in_several_sets(candidates)
+    cache: dict[Path, Fingerprint | None] = {}
+    entries: list[_Entry] = []
+    for owner, variants in enumerate(candidates):
+        found: dict[Path, Fingerprint] = {}
+        for variant in variants:
+            found.update(_variant_marks(variant, shared, cache))
+        entries.extend(_Entry(owner, file, found[file]) for file in sorted(found, key=str))
+    return entries
 
 
-def _representative(files: Sequence[Path]) -> tuple[Path, Fingerprint] | None:
-    # The scales of one variant are the same picture: fingerprint the cheapest one.
-    candidates: list[tuple[int, str, Path]] = []
+def _candidates(files: Sequence[Path]) -> list[_Candidate]:
+    # Headers only (33 bytes each); smallest first, then by path for a stable order.
+    found: list[_Candidate] = []
     for file in files:
         if file.suffix.lower() != _PNG_SUFFIX:
             continue
         header = png.read_header(file)
         if header is not None and png.is_decodable(header):
-            candidates.append((header.width * header.height, str(file), file))
-    for _, _, file in sorted(candidates):
-        image = png.load(file)
-        if image is not None:
-            mark = fingerprint(image)
-            return None if mark is None else (file, mark)
-    return None
+            found.append(_Candidate(file, (header.width, header.height)))
+    return sorted(found, key=lambda item: (item.size[0] * item.size[1], str(item.file)))
+
+
+def _sizes_in_several_sets(candidates: list[list[list[_Candidate]]]) -> set[tuple[int, int]]:
+    owners: dict[tuple[int, int], set[int]] = defaultdict(set)
+    for owner, variants in enumerate(candidates):
+        for variant in variants:
+            for candidate in variant:
+                owners[candidate.size].add(owner)
+    return {size for size, group in owners.items() if len(group) > 1}
+
+
+def _variant_marks(
+    variant: list[_Candidate],
+    shared: set[tuple[int, int]],
+    cache: dict[Path, Fingerprint | None],
+) -> dict[Path, Fingerprint]:
+    marks: dict[Path, Fingerprint] = {}
+    for candidate in variant:
+        if marks and candidate.size not in shared:
+            continue  # the variant is represented; this size has no partner elsewhere
+        key = candidate.file.resolve()
+        if key not in cache:
+            image = png.load(candidate.file)
+            cache[key] = None if image is None else fingerprint(image)
+        mark = cache[key]
+        if mark is not None:
+            marks[candidate.file] = mark
+    return marks
 
 
 def _linked_owners(

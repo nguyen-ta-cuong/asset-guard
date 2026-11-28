@@ -324,6 +324,100 @@ def test_the_smallest_png_represents_the_set(tmp_path):
     assert [pair.first.file for pair in pairs] == [big.path / "big.png"]
 
 
+def test_mixed_scale_lists_compare_files_of_equal_size(tmp_path):
+    # disc(24) and disc(48) are drawn separately, not upscaled: across scales they are
+    # too far apart, so only the files of equal size can match.
+    assert distance(_fingerprint(disc(24)), _fingerprint(disc(48))) > THRESHOLD
+    old = _image_set(
+        tmp_path,
+        "icon",
+        {
+            "icon.png": make_png(disc(24)),
+            "icon@2x.png": make_png(disc(48)),
+            "icon@3x.png": make_png(disc(72)),
+        },
+    )
+    new = _image_set(
+        tmp_path,
+        "icon_new",
+        {
+            "icon_new@2x.png": make_png(disc(48), Encoding(color_type=3)),
+            "icon_new@3x.png": make_png(disc(72), Encoding(filters=(4,), level=1)),
+        },
+    )
+
+    pairs, compared = _find([new, old])
+
+    assert compared == 2
+    assert _names(pairs) == [(0, "icon", "icon_new")]
+    pair = pairs[0]
+    assert (pair.first.file, pair.second.file) == (
+        old.path / "icon@2x.png",
+        new.path / "icon_new@2x.png",
+    )
+    assert (pair.first.width, pair.second.width) == (48, 48)
+
+
+def test_a_flat_placeholder_falls_through_to_the_next_size(tmp_path):
+    placeholder = _image_set(
+        tmp_path,
+        "logo",
+        {"logo.png": make_png(solid(16, 16, CLEAR)), "logo@2x.png": make_png(disc(48))},
+    )
+    # 96 px: no size in common with `logo`, so only the fall-through gives it a fingerprint.
+    other = _image_set(tmp_path, "logo_big", {"logo_big@2x.png": make_png(upscale(disc(48), 2))})
+
+    pairs, compared = _find([placeholder, other])
+
+    assert _find([placeholder]) == ([], 1)
+    assert compared == 2
+    assert [pair.first.file for pair in pairs] == [placeholder.path / "logo@2x.png"]
+
+
+def test_larger_files_of_a_unique_size_are_not_decoded(tmp_path, monkeypatch):
+    big = _image_set(
+        tmp_path,
+        "big",
+        {
+            "big.png": make_png(disc(24)),
+            "big@2x.png": make_png(upscale(disc(24), 2)),
+            "big@3x.png": make_png(upscale(disc(24), 3)),
+        },
+    )
+    other = _image_set(tmp_path, "other", {"other.png": make_png(disc(24), Encoding(level=1))})
+    loaded: list[str] = []
+    real_load = png.load
+
+    def _spy(path: Path) -> png.PngImage | None:
+        loaded.append(path.name)
+        return real_load(path)
+
+    monkeypatch.setattr(png, "load", _spy)
+
+    pairs, _ = _find([big, other])
+
+    assert sorted(loaded) == ["big.png", "other.png"]
+    assert len(pairs) == 1
+
+
+def test_files_of_a_size_shared_with_another_set_are_decoded(tmp_path, monkeypatch):
+    first = _image_set(tmp_path, "a", {"a.png": make_png(disc(24)), "a@3x.png": make_png(disc(72))})
+    second = _image_set(tmp_path, "b", {"b@3x.png": make_png(disc(72), Encoding(level=1))})
+    loaded: list[str] = []
+    real_load = png.load
+
+    def _spy(path: Path) -> png.PngImage | None:
+        loaded.append(path.name)
+        return real_load(path)
+
+    monkeypatch.setattr(png, "load", _spy)
+
+    pairs, _ = _find([first, second])
+
+    assert sorted(loaded) == ["a.png", "a@3x.png", "b@3x.png"]
+    assert [pair.first.file for pair in pairs] == [first.path / "a@3x.png"]
+
+
 def test_appearance_variants_are_compared_separately(tmp_path):
     themed = _image_set(
         tmp_path,
