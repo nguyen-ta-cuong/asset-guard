@@ -194,6 +194,7 @@ def _prepare(
     ignore: list[str] | None,
     fail_on: str | None,
     fail_on_issues: bool,
+    similar_images: bool,
     no_color: bool,
     verbose: bool,
 ) -> _Context:
@@ -208,7 +209,9 @@ def _prepare(
     if config_path is None and (base_path / CONFIG_FILENAME).is_file():
         config_path = base_path / CONFIG_FILENAME
     try:
-        config = load_scanner_config(config_path, extra_ignores=ignore or ())
+        config = load_scanner_config(
+            config_path, extra_ignores=ignore or (), similar_images=similar_images
+        )
     except ConfigError as exc:
         _fail(
             err_console,
@@ -232,6 +235,11 @@ def _prepare(
         for catalog in catalogs:
             err_console.print(f"[blue]• Info:[/] Scanning catalog: {catalog}")
         err_console.print(f"[blue]• Info:[/] Scanning sources: {resolved_source}")
+        if config.similar_images:
+            err_console.print(
+                "[blue]• Info:[/] Comparing PNGs for similar images "
+                f"(threshold {config.similar_threshold})"
+            )
 
     return _Context(catalogs, resolved_source, config, fail_on_set, err_console)
 
@@ -400,6 +408,13 @@ VerboseOpt = Annotated[
     bool,
     typer.Option("--verbose", "-v", help="Show detailed scanning diagnostics on stderr."),
 ]
+SimilarImagesOpt = Annotated[
+    bool,
+    typer.Option(
+        "--similar-images",
+        help="Also list visually similar PNGs in different image sets (slower; review-only).",
+    ),
+]
 
 
 @app.callback()
@@ -425,7 +440,8 @@ def _root(
         "Examples:\n\n"
         "  asset-guard audit /path/to/MyApp\n\n"
         "  asset-guard audit --xcassets App/Assets.xcassets --source App\n\n"
-        "  asset-guard audit . --format json --fail-on unused,duplicates"
+        "  asset-guard audit . --format json --fail-on unused,duplicates\n\n"
+        "  asset-guard audit . --similar-images"
     ),
 )
 def audit(
@@ -439,6 +455,7 @@ def audit(
     no_color: NoColorOpt = False,
     fail_on: FailOnOpt = None,
     fail_on_issues: FailOnIssuesOpt = False,
+    similar_images: SimilarImagesOpt = False,
     report_json: ReportJsonOpt = None,
     summary_file: SummaryFileOpt = None,
     verbose: VerboseOpt = False,
@@ -452,6 +469,7 @@ def audit(
         ignore=ignore,
         fail_on=fail_on,
         fail_on_issues=fail_on_issues,
+        similar_images=similar_images,
         no_color=no_color,
         verbose=verbose,
     )
@@ -503,6 +521,7 @@ def clean(
     no_color: NoColorOpt = False,
     fail_on: FailOnOpt = None,
     fail_on_issues: FailOnIssuesOpt = False,
+    similar_images: SimilarImagesOpt = False,
     report_json: ReportJsonOpt = None,
     summary_file: SummaryFileOpt = None,
     verbose: VerboseOpt = False,
@@ -516,6 +535,7 @@ def clean(
         ignore=ignore,
         fail_on=fail_on,
         fail_on_issues=fail_on_issues,
+        similar_images=similar_images,
         no_color=no_color,
         verbose=verbose,
     )

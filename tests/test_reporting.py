@@ -1,4 +1,8 @@
+import io
 from pathlib import Path
+
+import pytest
+from rich.console import Console
 
 from asset_guard import reporting
 from asset_guard.models import (
@@ -8,8 +12,15 @@ from asset_guard.models import (
     IssueType,
     RemovalCandidate,
     RemovalPlan,
+    SimilarImage,
+    SimilarImagePair,
 )
-from asset_guard.reporting import display_path, render_markdown_summary
+from asset_guard.reporting import (
+    display_path,
+    render_clean_report,
+    render_markdown_summary,
+    render_text_report,
+)
 
 
 def _report(root: Path) -> AuditReport:
@@ -69,3 +80,91 @@ def test_markdown_lists_are_truncated(tmp_path, monkeypatch):
     markdown = render_markdown_summary(report)
 
     assert "…and 1 more (see the JSON report)" in markdown
+
+
+# --- similar images --------------------------------------------------------------
+
+
+def _side(root: Path, name: str) -> SimilarImage:
+    imageset = root / "Assets.xcassets" / f"{name}.imageset"
+    return SimilarImage(name, imageset, imageset / f"{name}@2x.png", 32, 32)
+
+
+def _similar_report(root: Path, *, pairs: int, compared: int | None) -> AuditReport:
+    report = _report(root)
+    report.similar_images = [
+        SimilarImagePair(_side(root, f"logo{index}"), _side(root, f"logo{index}_new"), index)
+        for index in range(pairs)
+    ]
+    report.similar_compared_count = compared
+    return report
+
+
+def _text(render, *args, **kwargs) -> str:
+    stream = io.StringIO()
+    render(*args, Console(file=stream, width=200, color_system=None), **kwargs)
+    return stream.getvalue()
+
+
+def test_text_report_lists_similar_pairs(tmp_path):
+    report = _similar_report(tmp_path, pairs=1, compared=2)
+
+    text = _text(render_text_report, report)
+
+    assert "Similar pairs: 1 (2 PNG image sets compared)" in text
+    assert "Similar Images (review manually)" in text
+    assert "logo0" in text
+    assert "logo0_new" in text
+    assert str(Path("Assets.xcassets/logo0.imageset/logo0@2x.png")) in text
+    assert "32x32" in text
+    assert "never fails --fail-on" in text
+
+
+def test_text_report_with_the_check_on_and_no_pairs(tmp_path):
+    text = _text(render_text_report, _similar_report(tmp_path, pairs=0, compared=0))
+
+    assert "Similar pairs: 0 (0 PNG image sets compared)" in text
+    assert "Similar Images" not in text
+
+
+def test_text_report_with_the_check_off(tmp_path):
+    text = _text(render_text_report, _similar_report(tmp_path, pairs=0, compared=None))
+
+    assert "Similar" not in text
+
+
+@pytest.mark.parametrize(
+    ("pairs", "compared", "row", "section"),
+    [(1, 2, True, True), (0, 3, True, False), (0, None, False, False)],
+    ids=["on_with_pairs", "on_without_pairs", "off"],
+)
+def test_markdown_similar_images(tmp_path, pairs, compared, row, section):
+    markdown = render_markdown_summary(_similar_report(tmp_path, pairs=pairs, compared=compared))
+
+    assert (f"| Similar image pairs (review) | {pairs} |" in markdown) is row
+    assert ("### Similar images (review manually)" in markdown) is section
+    if section:
+        assert (
+            "- distance 0: `logo0` (`Assets.xcassets/logo0.imageset/logo0@2x.png`, 32x32) and "
+            "`logo0_new` (`Assets.xcassets/logo0_new.imageset/logo0_new@2x.png`, 32x32)"
+        ) in markdown
+
+
+def test_markdown_similar_images_are_truncated(tmp_path, monkeypatch):
+    monkeypatch.setattr(reporting, "MARKDOWN_LIST_LIMIT", 1)
+
+    markdown = render_markdown_summary(_similar_report(tmp_path, pairs=3, compared=6))
+
+    assert "- distance 0: `logo0`" in markdown
+    assert "`logo1`" not in markdown
+    assert markdown.endswith("- …and 2 more (see the JSON report)\n")
+
+
+@pytest.mark.parametrize(("pairs", "shown"), [(2, True), (0, False)])
+def test_clean_report_mentions_similar_pairs_only_when_found(tmp_path, pairs, shown):
+    report = _similar_report(tmp_path, pairs=pairs, compared=4)
+
+    text = _text(render_clean_report, RemovalPlan([]), report, applied=False)
+
+    assert ("2 similar image pair(s) to review" in text) is shown
+    assert ("asset-guard audit --similar-images" in text) is shown

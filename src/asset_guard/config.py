@@ -13,6 +13,8 @@ VECTOR_EXTENSIONS: frozenset[str] = frozenset({".pdf", ".svg"})
 DEFAULT_EXCLUDED_DIRS: frozenset[str] = frozenset(
     {".git", ".build", ".swiftpm", "DerivedData", "Pods", "Carthage"}
 )
+DEFAULT_SIMILAR_THRESHOLD = 10  # fingerprint bits that may differ (of 576)
+MAX_SIMILAR_THRESHOLD = 64
 
 
 class ConfigError(ValueError):
@@ -28,6 +30,8 @@ class ScannerConfig:
     excluded_dirs: frozenset[str] = DEFAULT_EXCLUDED_DIRS
     ignore_patterns: tuple[str, ...] = ()
     scan_interface_builder: bool = True
+    similar_images: bool = False
+    similar_threshold: int = DEFAULT_SIMILAR_THRESHOLD
 
     def is_ignored(self, asset_name: str) -> bool:
         """Return True when the asset matches an ignore glob (never unused, never removed)."""
@@ -42,18 +46,49 @@ def _string_list(data: dict[str, object], key: str, source: Path) -> tuple[str, 
     return tuple(str(item) for item in value)
 
 
-CONFIG_KEYS = frozenset({"ignore", "exclude-dirs", "expected-scales", "scan-interface-builder"})
+def _boolean(data: dict[str, object], key: str, source: Path, *, default: bool) -> bool:
+    value = data.get(key, default)
+    if not isinstance(value, bool):
+        msg = f"{source}: '{key}' must be true or false"
+        raise ConfigError(msg)
+    return value
+
+
+def _similar_threshold(data: dict[str, object], source: Path) -> int:
+    value = data.get("similar-threshold", DEFAULT_SIMILAR_THRESHOLD)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 0 <= value <= MAX_SIMILAR_THRESHOLD
+    ):
+        msg = f"{source}: 'similar-threshold' must be an integer from 0 to {MAX_SIMILAR_THRESHOLD}"
+        raise ConfigError(msg)
+    return value
+
+
+CONFIG_KEYS = frozenset(
+    {
+        "ignore",
+        "exclude-dirs",
+        "expected-scales",
+        "scan-interface-builder",
+        "similar-images",
+        "similar-threshold",
+    }
+)
 
 
 def load_scanner_config(
     config_path: Path | None,
     *,
     extra_ignores: Iterable[str] = (),
+    similar_images: bool = False,
 ) -> ScannerConfig:
     """Build a `ScannerConfig` from an optional TOML file plus CLI `--ignore` globs.
 
     Supported keys: `ignore`, `exclude-dirs` (added to the defaults), `expected-scales`,
-    `scan-interface-builder`. Unknown keys are rejected so typos do not silently pass.
+    `scan-interface-builder`, `similar-images` (ORed with the CLI flag), and
+    `similar-threshold`. Unknown keys are rejected so typos do not silently pass.
     """
     data: dict[str, object] = {}
     if config_path is not None:
@@ -75,15 +110,14 @@ def load_scanner_config(
     ignore = (*_string_list(data, "ignore", source), *extra_ignores)
     excluded = DEFAULT_EXCLUDED_DIRS | frozenset(_string_list(data, "exclude-dirs", source))
     scales = _string_list(data, "expected-scales", source) or tuple(MODERN_IOS_SCALES)
-
-    scan_ib = data.get("scan-interface-builder", True)
-    if not isinstance(scan_ib, bool):
-        msg = f"{source}: 'scan-interface-builder' must be true or false"
-        raise ConfigError(msg)
+    # Validated even when the CLI flag is set, so a bad value never passes silently.
+    similar_in_config = _boolean(data, "similar-images", source, default=False)
 
     return ScannerConfig(
         expected_scales=frozenset(scales),
         excluded_dirs=excluded,
         ignore_patterns=tuple(dict.fromkeys(ignore)),
-        scan_interface_builder=scan_ib,
+        scan_interface_builder=_boolean(data, "scan-interface-builder", source, default=True),
+        similar_images=similar_images or similar_in_config,
+        similar_threshold=_similar_threshold(data, source),
     )

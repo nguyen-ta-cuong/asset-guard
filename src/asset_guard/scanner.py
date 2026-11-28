@@ -1,12 +1,22 @@
-"""Orchestrate a full audit: catalog parsing + reference scan + duplicate detection."""
+"""Orchestrate a full audit: catalog parsing + reference scan + duplicate detection.
+
+With `similar_images` on, image sets are also fingerprinted for visually similar PNGs.
+"""
 
 from collections.abc import Sequence
 from pathlib import Path
 
-from asset_guard import catalog, duplicates, references
+from asset_guard import catalog, duplicates, references, similarity
 from asset_guard.catalog import ParsedImageset
 from asset_guard.config import ScannerConfig
-from asset_guard.models import AssetIssue, AuditReport, DuplicateImage, IssueType
+from asset_guard.models import (
+    AssetIssue,
+    AuditReport,
+    DuplicateImage,
+    ImagesetFiles,
+    IssueType,
+    SimilarImagePair,
+)
 from asset_guard.references import References
 
 
@@ -30,12 +40,16 @@ class AssetScanner:
         all_issues: list[AssetIssue] = []
         all_existing_files: list[Path] = []
         defined_assets: list[tuple[str, Path]] = []
+        image_sets: list[ImagesetFiles] = []
 
         for xcassets_dir in catalogs:
-            catalog_issues, catalog_files, catalog_assets = self._scan_catalog(xcassets_dir)
+            catalog_issues, catalog_files, catalog_assets, catalog_sets = self._scan_catalog(
+                xcassets_dir
+            )
             all_issues.extend(catalog_issues)
             all_existing_files.extend(catalog_files)
             defined_assets.extend(catalog_assets)
+            image_sets.extend(catalog_sets)
 
         refs = self.collect_used_references(source_dir)
         used_count = 0
@@ -59,23 +73,34 @@ class AssetScanner:
             for name, imageset_dir in sorted(unused)
         )
 
+        duplicate_images = self.find_duplicate_images(all_existing_files)
+        similar_images: list[SimilarImagePair] = []
+        similar_compared_count: int | None = None
+        if self.config.similar_images:
+            similar_images, similar_compared_count = self.find_similar_images(
+                image_sets, duplicate_images
+            )
+
         return AuditReport(
             xcassets_paths=catalogs,
             source_path=source_dir,
             total_assets=len(defined_assets),
             used_assets_count=used_count,
             issues=all_issues,
-            duplicate_images=self.find_duplicate_images(all_existing_files),
+            duplicate_images=duplicate_images,
             ignored_assets=sorted(ignored),
+            similar_images=similar_images,
+            similar_compared_count=similar_compared_count,
         )
 
     def _scan_catalog(
         self,
         xcassets_dir: Path,
-    ) -> tuple[list[AssetIssue], list[Path], list[tuple[str, Path]]]:
+    ) -> tuple[list[AssetIssue], list[Path], list[tuple[str, Path]], list[ImagesetFiles]]:
         issues: list[AssetIssue] = []
         existing: list[Path] = []
         defined: dict[str, Path] = {}
+        image_sets: list[ImagesetFiles] = []
 
         for imageset_dir in catalog.find_imagesets(xcassets_dir):
             asset_name, existing_files, asset_issues = self.parse_imageset(
@@ -84,6 +109,9 @@ class AssetScanner:
             )
             existing.extend(existing_files)
             issues.extend(asset_issues)
+            if self.config.similar_images:
+                variants = catalog.imageset_variants(imageset_dir)
+                image_sets.append(ImagesetFiles(asset_name, imageset_dir, variants))
 
             if asset_name in defined:
                 issues.append(
@@ -97,7 +125,7 @@ class AssetScanner:
             else:
                 defined[asset_name] = imageset_dir
 
-        return issues, existing, list(defined.items())
+        return issues, existing, list(defined.items()), image_sets
 
     def parse_imageset(
         self,
@@ -111,6 +139,16 @@ class AssetScanner:
     def find_duplicate_images(self, image_files: list[Path]) -> list[DuplicateImage]:
         """Group image files with identical byte content."""
         return duplicates.find_duplicate_images(image_files)
+
+    def find_similar_images(
+        self,
+        image_sets: list[ImagesetFiles],
+        duplicate_images: list[DuplicateImage],
+    ) -> tuple[list[SimilarImagePair], int]:
+        """Pair image sets whose PNGs look alike; also return how many sets were compared."""
+        return similarity.find_similar_images(
+            image_sets, duplicate_images, threshold=self.config.similar_threshold
+        )
 
     def collect_used_references(self, source_dir: Path) -> References:
         """Collect everything in the sources that may reference an asset."""

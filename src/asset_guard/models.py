@@ -48,6 +48,35 @@ class DuplicateImage:
         return self.file_size_bytes * max(0, len(self.files) - 1)
 
 
+@dataclass(frozen=True)
+class ImagesetFiles:
+    """One image set and its existing files, grouped by variant (every trait except scale)."""
+
+    asset_name: str
+    path: Path
+    variants: list[list[Path]]
+
+
+@dataclass(frozen=True)
+class SimilarImage:
+    """One side of a similar pair: the image set and the PNG that was compared."""
+
+    asset_name: str
+    path: Path  # the .imageset directory
+    file: Path
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
+class SimilarImagePair:
+    """Two image sets whose PNGs look alike; listed for a human to confirm."""
+
+    first: SimilarImage
+    second: SimilarImage
+    distance: int
+
+
 @dataclass
 class AuditReport:
     xcassets_paths: list[Path]
@@ -57,6 +86,8 @@ class AuditReport:
     issues: list[AssetIssue] = field(default_factory=list)
     duplicate_images: list[DuplicateImage] = field(default_factory=list)
     ignored_assets: list[str] = field(default_factory=list)
+    similar_images: list[SimilarImagePair] = field(default_factory=list)
+    similar_compared_count: int | None = None  # None: the similarity check did not run
 
     @property
     def unused_assets(self) -> list[str]:
@@ -89,6 +120,8 @@ class AuditReport:
                 "total_issues": len(self.issues),
                 "total_duplicate_images": len(self.duplicate_images),
                 "total_wasted_space_bytes": self.total_wasted_space_bytes,
+                "total_similar_images": len(self.similar_images),
+                "similar_compared_assets_count": self.similar_compared_count or 0,
             },
             "issues": [
                 {
@@ -107,6 +140,22 @@ class AuditReport:
                     "wasted_space_bytes": dup.wasted_space_bytes,
                 }
                 for dup in self.duplicate_images
+            ],
+            "similar_images": [
+                {
+                    "distance": pair.distance,
+                    "assets": [
+                        {
+                            "asset_name": image.asset_name,
+                            "path": str(image.path),
+                            "file": str(image.file),
+                            "width": image.width,
+                            "height": image.height,
+                        }
+                        for image in (pair.first, pair.second)
+                    ],
+                }
+                for pair in self.similar_images
             ],
         }
 

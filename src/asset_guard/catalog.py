@@ -8,6 +8,8 @@ from typing import NamedTuple
 from asset_guard.config import ScannerConfig
 from asset_guard.models import AssetIssue, IssueType
 
+_SCALE_KEYS = frozenset({"filename", "scale"})
+
 
 class ParsedImageset(NamedTuple):
     """Result of parsing one `.imageset` (unpacks like a 3-tuple)."""
@@ -138,6 +140,31 @@ def parse_imageset(
         config=config,
     )
     return ParsedImageset(asset_name, existing_files, [*file_issues, *scale_issues])
+
+
+def imageset_variants(imageset_dir: Path) -> list[list[Path]]:
+    """Group an image set's existing files by variant: every `Contents.json` trait but scale.
+
+    Scales of one variant are the same picture by design; appearances, idioms, and other
+    traits may be different pictures. Returns nothing when `Contents.json` is unusable.
+    """
+    data = _load_json_dict(imageset_dir / "Contents.json")
+    images = data.get("images") if data is not None else None
+    if not isinstance(images, list):
+        return []
+    groups: dict[str, dict[Path, Path]] = defaultdict(dict)
+    for entry in images:
+        if not isinstance(entry, dict):
+            continue
+        filename = entry.get("filename")
+        if not isinstance(filename, str) or not filename.strip():
+            continue
+        file_path = imageset_dir / filename
+        if not file_path.is_file():
+            continue
+        traits = {key: value for key, value in entry.items() if key not in _SCALE_KEYS}
+        groups[json.dumps(traits, sort_keys=True)].setdefault(file_path.resolve(), file_path)
+    return [sorted(groups[variant].values()) for variant in sorted(groups)]
 
 
 def _load_imageset_entries(
