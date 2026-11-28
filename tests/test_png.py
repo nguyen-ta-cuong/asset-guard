@@ -1,0 +1,364 @@
+import struct
+import zlib
+
+import pytest
+
+from asset_guard import png
+from tests.png_builder import (
+    SIGNATURE,
+    Encoding,
+    Image,
+    chunk,
+    disc,
+    gradient,
+    make_png,
+)
+
+_HEADER_FIELDS = {
+    "width": 4,
+    "height": 3,
+    "bit_depth": 8,
+    "color_type": 6,
+    "compression": 0,
+    "filtering": 0,
+    "interlace": 0,
+}
+_IEND = chunk(b"IEND", b"")
+
+
+def _header(**changes: int) -> bytes:
+    """Signature plus an IHDR chunk (correct CRC) built from the default fields."""
+    fields = {**_HEADER_FIELDS, **changes}
+    return SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", *fields.values()))
+
+
+def _pixels(image: png.PngImage | None) -> Image:
+    assert image is not None
+    rows: Image = []
+    for red, green, blue, alpha in image.rows:
+        alpha_row = alpha if alpha is not None else bytes([255]) * image.width
+        rows.append(list(zip(red, green, blue, alpha_row, strict=True)))
+    return rows
+
+
+def _pattern(color_type: int, bit_depth: int, width: int = 13, height: int = 11) -> Image:
+    """Varied pixels that the given format can store exactly (odd sizes pad packed rows)."""
+    if color_type == 3:
+        count = min(256, 1 << bit_depth)
+        palette = [
+            ((i * 37) % 256, (i * 91) % 256, (i * 53) % 256, 255 - (i * 29) % 256)
+            for i in range(count)
+        ]
+        return [[palette[(x * 3 + y * 5) % count] for x in range(width)] for y in range(height)]
+    levels = 1 << min(bit_depth, 8)
+    step = 255 // (levels - 1)
+
+    def value(seed: int) -> int:
+        return (seed % levels) * step
+
+    rows: Image = []
+    for y in range(height):
+        row = []
+        for x in range(width):
+            alpha = value(x * 5 + y * 7) if color_type in {4, 6} else 255
+            if color_type in {0, 4}:
+                gray = value(x * 7 + y * 3)
+                row.append((gray, gray, gray, alpha))
+            else:
+                row.append((value(x * 7 + y), value(x * 3 + y * 5), value(x + y * 11), alpha))
+        rows.append(row)
+    return rows
+
+
+def _idat_offset(data: bytes) -> int:
+    return data.index(b"IDAT") + 4  # first byte of the IDAT body
+
+
+# --- header ----------------------------------------------------------------------
+
+
+def test_parse_header_reads_fields():
+    header = png.parse_header(make_png(gradient(13, 11), Encoding(color_type=2, bit_depth=16)))
+
+    assert header == png.PngHeader(13, 11, 16, 2, interlaced=False)
+    assert header.row_bytes == 13 * 6
+    assert header.raw_size == 11 * (13 * 6 + 1)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        _header()[:20],
+        b"\x89PNX" + _header()[4:],
+        _header(width=0),
+        _header(height=0),
+        _header(color_type=6, bit_depth=4),
+        _header(color_type=5),
+        _header(compression=1),
+        _header(filtering=1),
+        _header(interlace=2),
+    ],
+    ids=[
+        "empty",
+        "20_bytes",
+        "wrong_signature",
+        "zero_width",
+        "zero_height",
+        "rgba_depth_4",
+        "color_type_5",
+        "compression_1",
+        "filter_method_1",
+        "interlace_2",
+    ],
+)
+def test_parse_header_rejects_invalid(data):
+    assert png.parse_header(data) is None
+
+
+# --- decoding --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("color_type", "bit_depth"),
+    [
+        (6, 8),
+        (6, 16),
+        (2, 8),
+        (2, 16),
+        (4, 8),
+        (4, 16),
+        (0, 1),
+        (0, 2),
+        (0, 4),
+        (0, 8),
+        (0, 16),
+        (3, 1),
+        (3, 2),
+        (3, 4),
+        (3, 8),
+    ],
+)
+def test_round_trip_every_color_type_and_depth(color_type, bit_depth):
+    pixels = _pattern(color_type, bit_depth)
+    data = make_png(pixels, Encoding(color_type=color_type, bit_depth=bit_depth))
+
+    assert _pixels(png.decode(data)) == pixels
+
+
+@pytest.mark.parametrize("filters", [(0,), (1,), (2,), (3,), (4,), (4, 3, 2, 1, 0)])
+@pytest.mark.parametrize(("color_type", "bit_depth"), [(6, 8), (0, 1)])
+def test_every_filter_type(filters, color_type, bit_depth):
+    pixels = _pattern(color_type, bit_depth)
+    encoding = Encoding(color_type=color_type, bit_depth=bit_depth, filters=filters)
+
+    assert _pixels(png.decode(make_png(pixels, encoding))) == pixels
+
+
+def test_paeth_uses_each_predictor():
+    # Bottom right: left 0, up 200, up-left 100 picks up-left; the rest pick left or up.
+    pixels = [[(v, v, v, 255) for v in row] for row in [[100, 200, 7], [0, 50, 9], [3, 250, 1]]]
+
+    data = make_png(pixels, Encoding(color_type=0, filters=(4,)))
+
+    assert _pixels(png.decode(data)) == pixels
+
+
+def test_split_idat_decodes_like_a_single_chunk():
+    pixels = _pattern(6, 8)
+
+    split = png.decode(make_png(pixels, Encoding(idat_size=7)))
+
+    assert split == png.decode(make_png(pixels))
+    assert _pixels(split) == pixels
+
+
+def test_gray_rows_share_one_plane_object():
+    image = png.decode(make_png(_pattern(0, 8), Encoding(color_type=0)))
+
+    assert image is not None
+    red, green, blue, alpha = image.rows[0]
+    assert red is green is blue
+    assert alpha is None
+
+
+def test_opaque_palette_has_no_alpha_plane():
+    pixels = gradient(13, 11)
+
+    image = png.decode(make_png(pixels, Encoding(color_type=3)))
+
+    assert image is not None
+    assert all(row[3] is None for row in image.rows)
+    assert _pixels(image) == pixels
+
+
+# --- transparency ----------------------------------------------------------------
+
+
+def test_palette_transparency():
+    pixels = disc(16)
+
+    assert _pixels(png.decode(make_png(pixels, Encoding(color_type=3)))) == pixels
+
+
+def test_palette_short_trns_means_opaque_for_the_rest():
+    raw = b"\x00" + bytes([0, 1, 2])
+    data = (
+        _header(width=3, height=1, color_type=3)
+        + chunk(b"PLTE", bytes([10, 20, 30, 40, 50, 60, 70, 80, 90]))
+        + chunk(b"tRNS", b"\x00")
+        + chunk(b"IDAT", zlib.compress(raw))
+        + _IEND
+    )
+
+    assert _pixels(png.decode(data)) == [[(10, 20, 30, 0), (40, 50, 60, 255), (70, 80, 90, 255)]]
+
+
+@pytest.mark.parametrize("bit_depth", [2, 4, 8, 16])
+def test_gray_color_key(bit_depth):
+    step = 255 // ((1 << min(bit_depth, 8)) - 1)
+    levels = [[(x + y) % 4 * step for x in range(7)] for y in range(3)]
+    pixels = [[(value, value, value, 255) for value in row] for row in levels]
+    key = pixels[0][1]
+    expected = [[(*pixel[:3], 0 if pixel == key else 255) for pixel in row] for row in pixels]
+
+    data = make_png(pixels, Encoding(color_type=0, bit_depth=bit_depth, transparent=key))
+
+    assert _pixels(png.decode(data)) == expected
+    assert 0 < sum(pixel[3] == 0 for row in expected for pixel in row) < 21
+
+
+@pytest.mark.parametrize("bit_depth", [8, 16])
+def test_rgb_color_key(bit_depth):
+    pixels = gradient(9, 5)
+    key = pixels[2][4]
+    expected = [[(*pixel[:3], 0 if pixel == key else 255) for pixel in row] for row in pixels]
+
+    data = make_png(pixels, Encoding(color_type=2, bit_depth=bit_depth, transparent=key))
+
+    assert _pixels(png.decode(data)) == expected
+    assert sum(pixel[3] == 0 for row in expected for pixel in row) == 1
+
+
+def test_rgb_trns_too_short_is_rejected():
+    encoding = Encoding(color_type=2, extra_chunks=(chunk(b"tRNS", b"\x01"),))
+
+    assert png.decode(make_png(gradient(9, 5), encoding)) is None
+
+
+# --- malformed data --------------------------------------------------------------
+
+
+def _valid() -> bytes:
+    return make_png(disc(16))
+
+
+def _flip_idat_byte() -> bytes:
+    data = bytearray(_valid())
+    data[_idat_offset(data) + 3] ^= 0xFF
+    return bytes(data)
+
+
+def _with_idat(body: bytes, **header: int) -> bytes:
+    return _header(**header) + chunk(b"IDAT", body) + _IEND
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"definitely not a png file, just some text" * 2,
+        _valid()[: _idat_offset(_valid()) + 10],
+        _flip_idat_byte(),
+        _with_idat(b"not zlib data"),
+        _with_idat(zlib.compress(b"\x00" * 5)),
+        _with_idat(zlib.compress((b"\x09" + bytes(16)) * 3)),
+        _with_idat(zlib.compress((b"\x00" + bytes(4)) * 3), color_type=3),
+        _header(color_type=3)
+        + chunk(b"PLTE", bytes(4))
+        + chunk(b"IDAT", zlib.compress((b"\x00" + bytes(4)) * 3))
+        + _IEND,
+        _header() + _IEND,
+        make_png(disc(16), Encoding(interlace=1)),
+        _header(height=20_000) + _IEND,
+    ],
+    ids=[
+        "not_png",
+        "truncated_in_idat",
+        "idat_crc_mismatch",
+        "invalid_zlib",
+        "too_few_scanline_bytes",
+        "filter_byte_9",
+        "palette_without_plte",
+        "plte_of_4_bytes",
+        "no_idat",
+        "interlaced",
+        "height_20000",
+    ],
+)
+def test_malformed_data_returns_none(data):
+    assert png.decode(data) is None
+
+
+def test_raw_size_limit_returns_none():
+    assert png.decode(_valid(), max_raw_bytes=100) is None
+    assert png.decode(_valid(), max_raw_bytes=16 * 65) is not None
+
+
+def test_missing_iend_is_tolerated():
+    data = _valid()
+
+    assert _pixels(png.decode(data[: -len(_IEND)])) == disc(16)
+
+
+def test_unknown_chunk_with_wrong_crc_is_ignored():
+    broken = chunk(b"teSt", b"hello")[:-4] + b"\x00\x00\x00\x00"
+
+    data = make_png(disc(16), Encoding(extra_chunks=(broken,)))
+
+    assert _pixels(png.decode(data)) == disc(16)
+
+
+# --- header-only checks and disk -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (png.PngHeader(512, 512, 8, 6, interlaced=False), True),
+        (png.PngHeader(512, 512, 8, 6, interlaced=True), False),
+        (png.PngHeader(5000, 5000, 8, 6, interlaced=False), False),
+        (png.PngHeader(20_000, 1, 8, 0, interlaced=False), False),
+        (png.PngHeader(1, 20_000, 8, 0, interlaced=False), False),
+    ],
+    ids=["normal", "interlaced", "oversized", "too_wide", "too_tall"],
+)
+def test_is_decodable(header, expected):
+    assert png.is_decodable(header) is expected
+
+
+def test_read_header_and_load_from_disk(tmp_path):
+    path = tmp_path / "icon.png"
+    path.write_bytes(make_png(disc(16)))
+
+    assert png.read_header(path) == png.PngHeader(16, 16, 8, 6, interlaced=False)
+    assert _pixels(png.load(path)) == disc(16)
+
+
+def test_read_header_of_tiny_file_is_none(tmp_path):
+    path = tmp_path / "tiny.png"
+    path.write_bytes(SIGNATURE[:5])
+
+    assert png.read_header(path) is None
+
+
+def test_load_skips_files_over_the_size_limit(tmp_path, monkeypatch):
+    path = tmp_path / "icon.png"
+    path.write_bytes(make_png(disc(16)))
+    monkeypatch.setattr(png, "MAX_FILE_BYTES", 10)
+
+    assert png.load(path) is None
+
+
+def test_load_missing_file_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        png.load(tmp_path / "missing.png")
