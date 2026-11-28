@@ -23,6 +23,10 @@ before you build**. It is designed to run in GitHub Actions, Jenkins, or any oth
   uncommitted git changes, so every deletion can be reverted.
 - **Duplicate images:** finds byte-identical files across image sets and reports the
   wasted space. Duplicates are reported, never auto-deleted.
+- **Similar images (opt-in):** `--similar-images` lists PNGs in different image sets that
+  look the same but are not byte-identical (exported twice, re-compressed, or at another
+  scale). It is a review list: it never fails `--fail-on` and nothing is removed. Added
+  after v0.1.0.
 - **Broken image sets:** invalid or missing `Contents.json`, missing files, missing
   `@2x`/`@3x`, vectors with an explicit scale, and duplicate asset names.
 - **Built for CI:** `--fail-on unused,duplicates,broken`, `--report-json`,
@@ -50,9 +54,13 @@ asset-guard clean /path/to/MyApp --apply
 
 # CI gate: exit 1 if unused or duplicate images exist, and save a JSON report
 asset-guard audit . --fail-on unused,duplicates --report-json asset-guard.json
+
+# Also list look-alike PNGs (re-exports) for a human to review (after v0.1.0)
+asset-guard audit /path/to/MyApp --similar-images
 ```
 
-Try it on the bundled sample project: `uv run asset-guard audit examples/SampleApp`.
+Try it on the bundled sample project:
+`uv run asset-guard audit examples/SampleApp --similar-images`.
 
 ### Configuration (optional)
 
@@ -64,6 +72,8 @@ ignore = ["seasonal_*"]        # asset-name globs that are never reported or rem
 exclude-dirs = ["Generated"]   # extra source dirs to skip
 expected-scales = ["2x", "3x"] # required bitmap scales
 scan-interface-builder = true
+similar-images = false         # true = always run --similar-images (review-only)
+similar-threshold = 10         # differing fingerprint bits allowed: 0 strictest, 64 max
 ```
 
 ### CI
