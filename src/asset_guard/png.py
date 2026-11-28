@@ -11,7 +11,9 @@ from itertools import accumulate
 from pathlib import Path
 from typing import NamedTuple
 
-MAX_RAW_BYTES = 16 * 1024 * 1024  # unfiltered scanline data, about 4 megapixels of RGBA
+# Limits checked from the header alone, before anything is inflated:
+MAX_RAW_BYTES = 16 * 1024 * 1024  # inflated scanline bytes (packed samples + filter bytes)
+MAX_PIXELS = MAX_RAW_BYTES // 4  # width * height: 16 MiB as 8-bit RGBA, about 4.2 megapixels
 MAX_FILE_BYTES = 2 * MAX_RAW_BYTES
 MAX_SIDE = 16384
 
@@ -88,11 +90,16 @@ def read_header(path: Path) -> PngHeader | None:
 
 
 def is_decodable(header: PngHeader, *, max_raw_bytes: int = MAX_RAW_BYTES) -> bool:
-    """Tell from the header alone whether `decode` would attempt this image."""
+    """Tell from the header alone whether `decode` would attempt this image.
+
+    Both caps matter: packed 1-bit rows are tiny, but every pixel becomes four bytes of
+    planes, so scanline bytes alone do not bound memory or time.
+    """
     return (
         not header.interlaced
         and header.width <= MAX_SIDE
         and header.height <= MAX_SIDE
+        and header.width * header.height <= MAX_PIXELS
         and header.raw_size <= max_raw_bytes
     )
 

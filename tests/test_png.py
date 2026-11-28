@@ -338,11 +338,48 @@ def test_unknown_chunk_with_wrong_crc_is_ignored():
         (png.PngHeader(5000, 5000, 8, 6, interlaced=False), False),
         (png.PngHeader(20_000, 1, 8, 0, interlaced=False), False),
         (png.PngHeader(1, 20_000, 8, 0, interlaced=False), False),
+        # 1-bit rows are tiny, so only the pixel cap stops 134 megapixels of planes.
+        (png.PngHeader(16384, 8188, 1, 3, interlaced=False), False),
+        (png.PngHeader(4096, 1024, 1, 0, interlaced=False), True),
+        (png.PngHeader(4096, 1025, 1, 0, interlaced=False), False),
+        (png.PngHeader(2048, 2047, 8, 6, interlaced=False), True),
     ],
-    ids=["normal", "interlaced", "oversized", "too_wide", "too_tall"],
+    ids=[
+        "normal",
+        "interlaced",
+        "oversized",
+        "too_wide",
+        "too_tall",
+        "packed_134_megapixels",
+        "packed_at_pixel_limit",
+        "packed_one_row_over",
+        "rgba_just_under_both_limits",
+    ],
 )
 def test_is_decodable(header, expected):
     assert png.is_decodable(header) is expected
+
+
+def test_tiny_file_claiming_huge_packed_image_is_not_decoded():
+    # 16384x8188 at 1 bit: a 16 KiB file, 16 MiB of scanlines, 134 megapixels unpacked.
+    raw = (b"\x00" + bytes(2048)) * 8188
+    data = (
+        _header(width=16384, height=8188, bit_depth=1, color_type=3)
+        + chunk(b"PLTE", bytes([255, 0, 0, 0, 0, 255]))
+        + chunk(b"tRNS", bytes([10, 200]))
+        + chunk(b"IDAT", zlib.compress(raw, 9))
+        + _IEND
+    )
+    header = png.parse_header(data)
+
+    assert header is not None
+    assert header.raw_size <= png.MAX_RAW_BYTES
+    assert header.width * header.height > png.MAX_PIXELS
+    assert png.decode(data) is None
+
+
+def test_pixel_cap_matches_the_rgba_byte_budget():
+    assert png.MAX_PIXELS * 4 == png.MAX_RAW_BYTES
 
 
 def test_read_header_and_load_from_disk(tmp_path):
