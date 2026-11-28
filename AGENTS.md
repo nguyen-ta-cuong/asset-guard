@@ -69,9 +69,12 @@ models, png}`.
   describe what remains; the `clean` section describes what was removed.
 - **Similar images** (`--similar-images` / `similar-images`, off by default) are a review
   list only: never in `--fail-on`, `count_by_category`, `duplicate-count`, or `clean`.
-  Compared per image set: the smallest decodable PNG of each variant (all traits except
-  scale); never a set with itself or sets that already share identical files. Bad image
-  content is skipped; `OSError` still propagates.
+  Fingerprinted per variant (all traits except scale): the smallest PNG with a
+  fingerprint (flat or broken ones fall through), plus every PNG whose exact size another
+  set has; each file is decoded at most once. Each set pair keeps its closest files;
+  never a set with itself or sets that share a file or identical bytes. Bad image content
+  is skipped; `OSError` still propagates. Never test plane identity (`is`); use
+  `PngImage.gray`.
 
 ## Reference detection: `References.uses(name)` is True if the asset *might* be used
 
@@ -164,4 +167,5 @@ permission denied, `130` interrupted. `--summary-file` appends; `--report-json` 
   and `project.pbxproj` are not scanned, nor is anything outside `--source`.
 - Only `.imageset` is scanned. Duplicate detection is byte-exact and per file, not per asset.
   Similar-image detection is PNG-only (no JPEG, HEIC, PDF, SVG, or interlaced PNG; at
-  most 16 MiB decoded), ignores colour profiles, and misses crops, flips, and flat images.
+  most 4,194,304 pixels and 16 MiB of scanline data), ignores colour profiles, and misses
+  crops, flips, and flat images; matches across scales are best-effort.

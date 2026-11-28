@@ -24,9 +24,10 @@ before you build**. It is designed to run in GitHub Actions, Jenkins, or any oth
 - **Duplicate images:** finds byte-identical files across image sets and reports the
   wasted space. Duplicates are reported, never auto-deleted.
 - **Similar images (opt-in):** `--similar-images` lists PNGs in different image sets that
-  look the same but are not byte-identical (exported twice, re-compressed, or at another
-  scale). It is a review list: it never fails `--fail-on` and nothing is removed. Added
-  after v0.1.0.
+  look the same but are not byte-identical. The target is a re-export at the same pixel
+  size (exported twice, re-compressed, or converted to a palette); matches across scales
+  are best-effort. It is a review list: it never fails `--fail-on` and nothing is
+  removed. Added after v0.1.0.
 - **Broken image sets:** invalid or missing `Contents.json`, missing files, missing
   `@2x`/`@3x`, vectors with an explicit scale, and duplicate asset names.
 - **Built for CI:** `--fail-on unused,duplicates,broken`, `--report-json`,

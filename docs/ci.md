@@ -89,23 +89,35 @@ alike, for a person to confirm. Available in releases after v0.1.0.
 - **Turn it on** with the `--similar-images` flag (`audit` and `clean`), with
   `similar-images = true` in `.asset-guard.toml`, or with the action input
   `similar-images: "true"`. It is off by default.
-- **What is compared:** PNG files only. Each image set variant (appearance, idiom, and
-  so on; all scales of one variant count as one picture) is represented by its smallest
-  PNG that decodes. A set is never paired with itself, nor with a set that already
-  shares a byte-identical file: that pair is in the duplicates report.
-- **What is skipped:** JPEG, HEIC, PDF, SVG, interlaced PNGs, PNGs over 16 MiB once
-  decoded, and flat images (one solid colour, or fully transparent). Skipped files are
-  not errors; `summary.similar_compared_assets_count` in the JSON report says how many
-  image sets had a PNG to compare. An unreadable PNG still ends the run (exit `77` or `3`).
+- **What is compared:** PNG files only, like with like. In each image set variant
+  (appearance, idiom, and so on) the smallest PNG with a usable fingerprint is compared,
+  plus every PNG whose exact pixel size another image set also has. So an `@2x` is
+  compared with an `@2x` even when one set also has a `1x` and the other does not.
+  Larger files of a size no other set has are not decoded. Each pair of image sets is
+  listed once, with its closest pair of files.
+- **Never paired:** a set with itself (its scales are the same picture by design), or
+  with a set it shares a file with. Byte-identical copies are already in the duplicates
+  report; sets that point at the same file on disk (a symlink, or a `../` path in
+  `Contents.json`) are in neither report.
+- **What is skipped:** JPEG, HEIC, PDF, SVG, interlaced PNGs, PNGs of more than 4,194,304
+  pixels (about 2048x2048) or more than 16 MiB of uncompressed scanline data, and flat
+  images (one solid colour, or fully transparent; the next size is tried instead).
+  Skipped files are not errors; `summary.similar_compared_assets_count` in the JSON
+  report says how many image sets had a PNG to compare. An unreadable PNG still ends the
+  run (exit `77` or `3`).
 - **Reading `distance`:** every pair has a distance from 0 to 576, the number of
   fingerprint bits that differ. 0 means the same structure: usually the same pixels in
   another encoding, or an exact 2x/3x upscale. Pairs up to 10 are listed; set
-  `similar-threshold` (0 to 64) in `.asset-guard.toml` to change that limit.
-- **Not paired:** images that differ only in colour (a red and a blue version of one
+  `similar-threshold` (0 to 64) in `.asset-guard.toml` to change that limit. Separately
+  drawn scales of antialiased art are often more than 10 apart, which is why files of
+  equal size are compared.
+- **Not matched:** images that differ only in colour (a red and a blue version of one
   icon) and images with a different aspect ratio. Crops, flips, and colour-profile
   conversions are missed too.
-- **Cost:** a few milliseconds per icon; large PNGs take up to about 0.6 s per megapixel.
-  `clean --apply` compares twice (before and after removal).
+- **Cost:** about a millisecond per decoded icon; large PNGs take up to about 0.6 s per
+  megapixel. In a typical catalog most `@2x` and `@3x` sizes occur in several sets, so
+  most PNGs are decoded (each once). `clean --apply` compares twice (before and after
+  removal).
 - **Not a gate:** similar pairs are not a `--fail-on` category, do not change the
   `duplicate-count` output, and are never removed. To act on them in GitHub Actions, use
   the `similar-count` output:
