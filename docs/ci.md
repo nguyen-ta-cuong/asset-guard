@@ -100,7 +100,8 @@ alike, for a person to confirm. Available in releases after v0.1.0.
   report; sets that point at the same file on disk (a symlink, or a `../` path in
   `Contents.json`) are in neither report.
 - **What is skipped:** JPEG, HEIC, PDF, SVG, interlaced PNGs, PNGs of more than 4,194,304
-  pixels (about 2048x2048) or more than 16 MiB of uncompressed scanline data, and flat
+  pixels or more than 16 MiB of uncompressed scanline data (2048x2048 RGBA is just over;
+  2048x2047 is compared), and flat
   images (one solid colour, or fully transparent; the next size is tried instead).
   Skipped files are not errors; `summary.similar_compared_assets_count` in the JSON
   report says how many image sets had a PNG to compare. An unreadable PNG still ends the
@@ -114,8 +115,8 @@ alike, for a person to confirm. Available in releases after v0.1.0.
 - **Not matched:** images that differ only in colour (a red and a blue version of one
   icon) and images with a different aspect ratio. Crops, flips, and colour-profile
   conversions are missed too.
-- **Cost:** about a millisecond per decoded icon; large PNGs take up to about 0.6 s per
-  megapixel. In a typical catalog most `@2x` and `@3x` sizes occur in several sets, so
+- **Cost:** a few milliseconds per decoded icon (about 20 ms at 180x180); large PNGs take
+  up to about 0.8 s per megapixel. In a typical catalog most `@2x` and `@3x` sizes occur in several sets, so
   most PNGs are decoded (each once). `clean --apply` compares twice (before and after
   removal).
 - **Not a gate:** similar pairs are not a `--fail-on` category, do not change the
