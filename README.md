@@ -27,7 +27,7 @@ before you build**. It is designed to run in GitHub Actions, Jenkins, or any oth
   look the same but are not byte-identical. The target is a re-export at the same pixel
   size (exported twice, re-compressed, or converted to a palette); matches across scales
   are best-effort. It is a review list: it never fails `--fail-on` and nothing is
-  removed. Added after v0.1.0.
+  removed. Available since v0.2.0.
 - **Broken image sets:** invalid or missing `Contents.json`, missing files, missing
   `@2x`/`@3x`, vectors with an explicit scale, and duplicate asset names.
 - **Built for CI:** `--fail-on unused,duplicates,broken`, `--report-json`,
@@ -56,7 +56,7 @@ asset-guard clean /path/to/MyApp --apply
 # CI gate: exit 1 if unused or duplicate images exist, and save a JSON report
 asset-guard audit . --fail-on unused,duplicates --report-json asset-guard.json
 
-# Also list look-alike PNGs (re-exports) for a human to review (after v0.1.0)
+# Also list look-alike PNGs (re-exports) for a human to review (v0.2.0+)
 asset-guard audit /path/to/MyApp --similar-images
 ```
 
@@ -81,7 +81,7 @@ similar-threshold = 10         # differing fingerprint bits allowed: 0 strictest
 
 ```yaml
 # GitHub Actions
-- uses: nguyen-ta-cuong/asset-guard@v0.1.0
+- uses: nguyen-ta-cuong/asset-guard@v0.2.0
   with:
     command: clean
     apply: "true"

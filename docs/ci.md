@@ -84,7 +84,7 @@ duplicate names), `broken` (bad `Contents.json`, missing files or scales), and `
 
 Duplicate detection is byte-exact, so it misses an image that was exported twice or
 re-compressed by an optimiser. `--similar-images` also lists image sets whose PNGs look
-alike, for a person to confirm. Available in releases after v0.1.0.
+alike, for a person to confirm. Available since v0.2.0.
 
 - **Turn it on** with the `--similar-images` flag (`audit` and `clean`), with
   `similar-images = true` in `.asset-guard.toml`, or with the action input
@@ -126,7 +126,7 @@ alike, for a person to confirm. Available in releases after v0.1.0.
 ```yaml
       - name: Audit assets
         id: assets
-        uses: nguyen-ta-cuong/asset-guard@<release-after-v0.1.0>
+        uses: nguyen-ta-cuong/asset-guard@v0.2.0
         with:
           similar-images: "true"
       - name: Ask for a review of similar images
@@ -169,7 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: nguyen-ta-cuong/asset-guard@v0.1.0 # pin a release tag or commit SHA
+      - uses: nguyen-ta-cuong/asset-guard@v0.2.0 # pin a release tag or commit SHA
         with:
           command: audit
           fail-on: unused,duplicates
@@ -191,7 +191,7 @@ jobs:
 
       - name: Remove unused image assets
         id: assets
-        uses: nguyen-ta-cuong/asset-guard@v0.1.0
+        uses: nguyen-ta-cuong/asset-guard@v0.2.0
         with:
           command: clean
           apply: "true"
@@ -214,7 +214,7 @@ jobs:
 | `fail-on` | | e.g. `unused,duplicates` |
 | `config` | | Path to `.asset-guard.toml` |
 | `report-json` | `asset-guard-report.json` | JSON report path |
-| `similar-images` | `false` | Also list visually similar PNGs (review-only, after v0.1.0) |
+| `similar-images` | `false` | Also list visually similar PNGs (review-only, v0.2.0+) |
 | `args` | | Extra CLI args, e.g. `--ignore promo_* --verbose` |
 
 Outputs: `exit-code`, `report-json`, `unused-count`, `duplicate-count`,
@@ -235,7 +235,7 @@ pipeline {
 
     environment {
         // Pin a specific PyPI version for reproducible builds.
-        ASSET_GUARD = 'asset-guard==0.1.0'
+        ASSET_GUARD = 'asset-guard==0.2.0'
         NO_COLOR = '1'
     }
 
@@ -287,8 +287,8 @@ build.
 The same two commands work anywhere `uv` (or Python ≥ 3.12 with `pipx`) is available:
 
 ```bash
-uvx asset-guard==0.1.0 clean . --apply --report-json asset-guard.json
+uvx asset-guard==0.2.0 clean . --apply --report-json asset-guard.json
 ```
 
-fastlane: `sh("cd .. && uvx asset-guard==0.1.0 clean . --apply")` in a lane, before
+fastlane: `sh("cd .. && uvx asset-guard==0.2.0 clean . --apply")` in a lane, before
 `build_app`.

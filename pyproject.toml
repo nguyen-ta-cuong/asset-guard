@@ -1,6 +1,6 @@
 [project]
 name = "asset-guard"
-version = "0.1.0"
+version = "0.2.0"
 description = "CLI to find and remove unused and duplicate image assets in Xcode projects, built for CI"
 readme = "README.md"
 license = "MIT"
