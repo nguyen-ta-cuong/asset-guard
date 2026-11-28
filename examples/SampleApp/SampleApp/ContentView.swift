@@ -15,6 +15,10 @@ struct ContentView: View {
             Image("onboarding_\(page)")           // dynamic name -> keeps onboarding_*
             Image("Onboarding/welcome")           // "Provides Namespace" folder, by full name
             Image(.Onboarding.hero)               // ...and by its nested generated symbol
+            // The same pixels exported twice: not byte-identical, so only
+            // `--similar-images` pairs them.
+            Image("brand_mark")
+            Image(.brandMarkReexport)
             // Image("unused_promo")              // comments do not count
         }
     }

@@ -6,3 +6,7 @@ ignore = ["seasonal_*"]
 
 # Extra directories to skip, on top of .git .build .swiftpm DerivedData Pods Carthage.
 exclude-dirs = []
+
+# Also list visually similar PNGs across image sets (review-only; same as --similar-images).
+# similar-images = true
+# similar-threshold = 10   # 0 (strictest) to 64

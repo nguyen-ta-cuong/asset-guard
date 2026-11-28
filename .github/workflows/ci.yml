@@ -45,6 +45,7 @@ jobs:
           command: clean
           path: examples/SampleApp
           apply: "true"
+          similar-images: "true"
           report-json: out/clean.json
 
       - name: Verify results
@@ -54,6 +55,7 @@ jobs:
           REMOVED: ${{ steps.clean.outputs.removed-count }}
           UNUSED_AFTER: ${{ steps.clean.outputs.unused-count }}
           DUPLICATES: ${{ steps.clean.outputs.duplicate-count }}
+          SIMILAR: ${{ steps.clean.outputs.similar-count }}
         run: |
           set -euo pipefail
           catalog=examples/SampleApp/SampleApp/Assets.xcassets
@@ -62,9 +64,12 @@ jobs:
           test "$REMOVED" = "1"
           test "$UNUSED_AFTER" = "0"
           test "$DUPLICATES" = "1"
+          test "$SIMILAR" = "1"
           test ! -e "$catalog/unused_promo.imageset"
-          python3 -c 'import json; s = json.load(open("out/audit.json"))["summary"]; assert (s["total_assets"], s["used_assets_count"]) == (11, 9), s'
-          for kept in app_logo hero_banner hero_banner_copy onboarding_1 onboarding_2 objc_badge tab_home seasonal_xmas Onboarding/hero Onboarding/welcome; do
+          python3 -c 'import json; s = json.load(open("out/audit.json"))["summary"]; assert (s["total_assets"], s["used_assets_count"]) == (13, 11), s'
+          python3 -c 'import json; r = json.load(open("out/audit.json")); assert r["similar_images"] == [] and r["summary"]["total_similar_images"] == 0, r["summary"]'
+          python3 -c 'import json; p = json.load(open("out/clean.json"))["similar_images"]; assert [(x["distance"], [a["asset_name"] for a in x["assets"]]) for x in p] == [(0, ["brand_mark", "brand_mark_reexport"])], p'
+          for kept in app_logo hero_banner hero_banner_copy onboarding_1 onboarding_2 objc_badge tab_home seasonal_xmas brand_mark brand_mark_reexport Onboarding/hero Onboarding/welcome; do
             test -d "$catalog/$kept.imageset"
           done
           echo "Smoke test passed"

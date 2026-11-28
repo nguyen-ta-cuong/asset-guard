@@ -34,6 +34,10 @@ inputs:
     description: "Where to write the JSON report (upload it with actions/upload-artifact)."
     required: false
     default: "asset-guard-report.json"
+  similar-images:
+    description: "Also list visually similar PNGs across image sets (review-only; never affects fail-on)."
+    required: false
+    default: "false"
   args:
     description: "Extra arguments for asset-guard, space-separated (e.g. `--ignore promo_* --verbose`)."
     required: false
@@ -55,6 +59,9 @@ outputs:
   removed-count:
     description: "Image sets removed (or that would be removed in a dry run) by `clean`."
     value: ${{ steps.run.outputs.removed-count }}
+  similar-count:
+    description: "Similar image pairs to review (0 unless similar-images is on)."
+    value: ${{ steps.run.outputs.similar-count }}
 
 runs:
   using: "composite"
@@ -76,6 +83,7 @@ runs:
         AG_FAIL_ON: ${{ inputs.fail-on }}
         AG_CONFIG: ${{ inputs.config }}
         AG_REPORT_JSON: ${{ inputs.report-json }}
+        AG_SIMILAR_IMAGES: ${{ inputs.similar-images }}
         AG_ARGS: ${{ inputs.args }}
         NO_COLOR: "1"
       run: |
@@ -92,6 +100,7 @@ runs:
         if [[ "$AG_COMMAND" == "clean" && "$AG_FORCE" == "true" ]]; then args+=(--force); fi
         if [[ -n "$AG_FAIL_ON" ]]; then args+=(--fail-on "$AG_FAIL_ON"); fi
         if [[ -n "$AG_CONFIG" ]]; then args+=(--config "$AG_CONFIG"); fi
+        if [[ "$AG_SIMILAR_IMAGES" == "true" ]]; then args+=(--similar-images); fi
         if [[ -n "$AG_ARGS" ]]; then
           read -ra extra <<< "$AG_ARGS"
           args+=("${extra[@]}")
@@ -116,6 +125,7 @@ runs:
         print(f"unused-count={summary['unused_assets_count']}")
         print(f"duplicate-count={summary['total_duplicate_images'] + duplicate_names}")
         print(f"removed-count={report.get('clean', {}).get('count', 0)}")
+        print(f"similar-count={summary['total_similar_images']}")
         PY
         fi
 
