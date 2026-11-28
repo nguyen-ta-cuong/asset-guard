@@ -134,8 +134,11 @@ def _decode_rows(data: bytes, header: PngHeader) -> list[Planes]:
             palette = body
         elif kind == b"tRNS":
             transparency = body
-    raw = zlib.decompressobj().decompress(b"".join(compressed), header.raw_size)
-    if len(raw) != header.raw_size:
+    # One byte over the expected size is enough to tell "too much data" apart, and reaching
+    # the end of the stream is what verifies its checksum; the cap still stops zip bombs.
+    inflater = zlib.decompressobj()
+    raw = inflater.decompress(b"".join(compressed), header.raw_size + 1)
+    if len(raw) != header.raw_size or not inflater.eof:
         raise _InvalidPngError
     read = _plane_reader(header, palette, transparency)
     return [read(line) for line in _unfilter(raw, header)]
@@ -300,7 +303,8 @@ def _palette_reader(
         raise _InvalidPngError
     padding = bytes(256 - len(palette) // 3)
     red, green, blue = (palette[channel::3] + padding for channel in range(3))
-    alpha = (transparency + b"\xff" * 256)[:256] if transparency else None
+    # tRNS entries beyond the palette describe no colour: those indices stay opaque.
+    alpha = transparency[: len(palette) // 3].ljust(256, b"\xff") if transparency else None
     unpack = _unpacker(header.bit_depth, header.width) if header.bit_depth < _BYTE_BITS else None
 
     def read_palette(line: bytes) -> Planes:
@@ -342,10 +346,11 @@ def _color_key(header: PngHeader, transparency: bytes | None) -> list[bytes] | N
         raise _InvalidPngError
     if header.bit_depth == _DEEP_BITS:
         values = transparency[:needed]
-    elif gray:
-        values = bytes([transparency[1] & ((1 << header.bit_depth) - 1)])
     else:
-        values = transparency[1:6:2]
+        samples = struct.unpack(f">{needed // 2}H", transparency[:needed])
+        if any(sample >> header.bit_depth for sample in samples):
+            return None  # a sample wider than the bit depth can match no pixel
+        values = bytes(samples)
     tables = []
     for value in values:
         table = bytearray(256)

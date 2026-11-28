@@ -280,6 +280,31 @@ def test_16_bit_color_key_must_match_both_bytes(color_type, exact, high_bytes_on
     assert _pixels(png.decode(data)) == [[(*decoded, 0), (*decoded, 255)]]
 
 
+@pytest.mark.parametrize(
+    ("color_type", "bit_depth", "key", "raw", "decoded"),
+    [
+        (0, 8, (0x0100,), b"\x00\x05", [(0, 0, 0, 255), (5, 5, 5, 255)]),
+        (0, 4, (0x0010,), b"\x05", [(0, 0, 0, 255), (85, 85, 85, 255)]),
+        (2, 8, (0x0100, 0, 0), bytes(3) + b"\x05\x06\x07", [(0, 0, 0, 255), (5, 6, 7, 255)]),
+        (0, 8, (0x0005,), b"\x00\x05", [(0, 0, 0, 255), (5, 5, 5, 0)]),
+    ],
+    ids=["gray8_wide", "gray4_wide", "rgb8_wide", "gray8_in_range"],
+)
+def test_color_key_wider_than_the_bit_depth_matches_nothing(
+    color_type, bit_depth, key, raw, decoded
+):
+    # Only the low byte of each tRNS sample is meaningful below 16 bits; a set high bit
+    # means no pixel can equal it (libpng agrees), so a pixel of 0 must stay opaque.
+    data = (
+        _header(width=2, height=1, bit_depth=bit_depth, color_type=color_type)
+        + chunk(b"tRNS", struct.pack(f">{len(key)}H", *key))
+        + chunk(b"IDAT", zlib.compress(b"\x00" + raw))
+        + _IEND
+    )
+
+    assert _pixels(png.decode(data)) == [decoded]
+
+
 def _palette_png(indices: bytes, transparency: bytes | None = None) -> bytes:
     # Two palette entries; any index of 2 or more is out of range.
     trns = chunk(b"tRNS", transparency) if transparency is not None else b""
@@ -400,6 +425,23 @@ def test_empty_idat_chunks_add_nothing():
 
     assert _pixels(png.decode(data)) == pixels
     assert png.decode(_with_idat(b"")) is None  # an empty IDAT alone has no image data
+
+
+def test_trns_beyond_the_palette_does_not_apply_to_out_of_range_indices():
+    # Index 2 has no palette entry: it is opaque black with or without a third tRNS byte.
+    pixels = _pixels(png.decode(_palette_png(bytes([1, 2]), b"\x00\x80\x07\x07")))
+
+    assert pixels == [[(40, 50, 60, 128), (0, 0, 0, 255)]]
+
+
+def test_image_data_must_end_exactly_where_the_header_says():
+    raw = (b"\x00" + bytes(16)) * 3  # the default 4x3 RGBA header
+    stream = zlib.compress(raw)
+
+    assert png.decode(_with_idat(stream)) is not None
+    assert png.decode(_with_idat(zlib.compress(raw + b"\x00"))) is None  # one byte too many
+    assert png.decode(_with_idat(stream[:-4])) is None  # checksum missing
+    assert png.decode(_with_idat(stream[:-1] + bytes([stream[-1] ^ 1]))) is None  # and wrong
 
 
 def test_trailing_bytes_after_the_zlib_stream_or_iend_are_ignored():
