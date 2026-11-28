@@ -125,7 +125,7 @@ runs:
         print(f"unused-count={summary['unused_assets_count']}")
         print(f"duplicate-count={summary['total_duplicate_images'] + duplicate_names}")
         print(f"removed-count={report.get('clean', {}).get('count', 0)}")
-        print(f"similar-count={summary['total_similar_images']}")
+        print(f"similar-count={summary.get('total_similar_images', 0)}")
         PY
         fi
 
