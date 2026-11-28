@@ -778,6 +778,32 @@ def test_clean_text_mentions_similar_pairs(similar_project):
     assert "1 similar image pair(s) to review" in result.stdout
 
 
+def test_bracketed_asset_names_do_not_break_text_output(xcode_project):
+    project_root, xcassets, _sources = xcode_project
+    folder = xcassets / "x["
+    folder.mkdir()
+    (folder / "Contents.json").write_text(
+        json.dumps({"properties": {"provides-namespace": True}}), encoding="utf-8"
+    )
+    for parent, name, encoding in [(folder, "]y", Encoding()), (xcassets, "z", Encoding(level=1))]:
+        imageset = parent / f"{name}.imageset"
+        imageset.mkdir()
+        (imageset / "a@2x.png").write_bytes(make_png(disc(32), encoding))
+        (imageset / "Contents.json").write_text(
+            json.dumps({"images": [{"filename": "a@2x.png", "idiom": "universal", "scale": "2x"}]}),
+            encoding="utf-8",
+        )
+
+    audit = runner.invoke(cli.app, ["audit", str(project_root), "--similar-images", "--no-color"])
+    dry_run = runner.invoke(cli.app, ["clean", str(project_root), "--no-color"])
+
+    assert audit.exit_code == 0, audit.output
+    assert "x[/]y" in audit.stdout
+    assert "Similar Images (review manually)" in audit.stdout
+    assert dry_run.exit_code == 0, dry_run.output
+    assert "x[/]y" in dry_run.stdout
+
+
 def test_stubbed_similar_pair_renders_and_never_fails(xcode_project, monkeypatch):
     project_root, xcassets, _sources = xcode_project
     report = _fake_report(xcassets, project_root)

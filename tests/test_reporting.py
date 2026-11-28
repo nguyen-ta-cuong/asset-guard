@@ -160,6 +160,53 @@ def test_markdown_similar_images_are_truncated(tmp_path, monkeypatch):
     assert markdown.endswith("- …and 2 more (see the JSON report)\n")
 
 
+def _bracketed_report(root: Path) -> tuple[AuditReport, RemovalPlan]:
+    # A `provides-namespace` folder `x[` holding `]y.imageset` is the asset `x[/]y`;
+    # unescaped, Rich reads `[/]` as a closing tag and raises MarkupError.
+    catalog = root / "[bold]" / "Assets.xcassets"
+    imageset = catalog / "x[" / "]y.imageset"
+    other = catalog / "[i]z.imageset"
+    report = AuditReport(
+        xcassets_paths=[catalog],
+        source_path=root,
+        total_assets=2,
+        used_assets_count=0,
+        issues=[AssetIssue("x[/]y", IssueType.MISSING_FILE, "missing [red]a.png", imageset)],
+        duplicate_images=[DuplicateImage("abc", 10, [imageset / "]y.png", other / "z.png"])],
+        similar_images=[
+            SimilarImagePair(
+                SimilarImage("x[/]y", imageset, imageset / "]y@2x.png", 8, 8),
+                SimilarImage("[i]z", other, other / "z@2x.png", 8, 8),
+                1,
+            )
+        ],
+        similar_compared_count=2,
+    )
+    return report, RemovalPlan([RemovalCandidate("x[/]y", imageset, 10)])
+
+
+def test_text_report_prints_bracketed_names_and_paths_literally(tmp_path):
+    report, _plan = _bracketed_report(tmp_path)
+
+    text = _text(render_text_report, report)
+
+    assert "x[/]y" in text  # issues and similar tables
+    assert "[i]z" in text
+    assert "missing [red]a.png" in text
+    assert str(Path("[bold]/Assets.xcassets")) in text  # summary panel
+    assert str(Path("x[/]y.imageset/]y.png")) in text  # duplicates table
+    assert str(Path("x[/]y.imageset/]y@2x.png")) in text  # similar table
+
+
+def test_clean_report_prints_bracketed_names_and_paths_literally(tmp_path):
+    report, plan = _bracketed_report(tmp_path)
+
+    text = _text(render_clean_report, plan, report, applied=False)
+
+    assert "x[/]y" in text
+    assert str(Path("[bold]/Assets.xcassets/x[/]y.imageset")) in text
+
+
 @pytest.mark.parametrize(("pairs", "shown"), [(2, True), (0, False)])
 def test_clean_report_mentions_similar_pairs_only_when_found(tmp_path, pairs, shown):
     report = _similar_report(tmp_path, pairs=pairs, compared=4)

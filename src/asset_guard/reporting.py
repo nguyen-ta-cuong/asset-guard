@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -42,8 +43,8 @@ def render_text_report(report: AuditReport, console: Console) -> None:
     )
 
     summary_lines = [
-        *(f"Catalog:       {path}" for path in report.xcassets_paths),
-        f"Source:        {report.source_path}",
+        *(f"Catalog:       {escape(str(path))}" for path in report.xcassets_paths),
+        f"Source:        {escape(str(report.source_path))}",
         f"Total assets:  {report.total_assets}",
         f"Used assets:   {report.used_assets_count}",
         f"Unused assets: {len(report.unused_assets)}",
@@ -70,10 +71,10 @@ def render_text_report(report: AuditReport, console: Console) -> None:
         issues_table.add_column("Path", style="dim")
         for issue in report.issues:
             issues_table.add_row(
-                issue.asset_name,
+                escape(issue.asset_name),
                 issue.issue_type,
-                issue.detail,
-                display_path(issue.path, report.source_path),
+                escape(issue.detail),
+                escape(display_path(issue.path, report.source_path)),
             )
         console.print(issues_table)
 
@@ -87,7 +88,7 @@ def render_text_report(report: AuditReport, console: Console) -> None:
             duplicates_table.add_row(
                 duplicate.sha256[:SHORT_SHA_LENGTH],
                 "\n".join(
-                    display_path(file_path, report.source_path) for file_path in duplicate.files
+                    escape(display_path(path, report.source_path)) for path in duplicate.files
                 ),
                 format_bytes(duplicate.file_size_bytes),
                 format_bytes(duplicate.wasted_space_bytes),
@@ -116,8 +117,8 @@ def _render_similar(report: AuditReport, console: Console) -> None:
         sides = (pair.first, pair.second)
         table.add_row(
             str(pair.distance),
-            "\n".join(side.asset_name for side in sides),
-            "\n".join(display_path(side.file, report.source_path) for side in sides),
+            "\n".join(escape(side.asset_name) for side in sides),
+            "\n".join(escape(display_path(side.file, report.source_path)) for side in sides),
             "\n".join(f"{side.width}x{side.height}" for side in sides),
         )
     console.print(table)
@@ -142,9 +143,9 @@ def render_clean_report(
         table.add_column("Path", style="dim")
         for candidate in plan.candidates:
             table.add_row(
-                candidate.asset_name,
+                escape(candidate.asset_name),
                 format_bytes(candidate.size_bytes),
-                display_path(candidate.path, report.source_path),
+                escape(display_path(candidate.path, report.source_path)),
             )
         console.print(table)
 
