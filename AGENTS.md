@@ -34,6 +34,8 @@ src/asset_guard/
 ├── catalog.py     # discover catalogs, find .imageset dirs, resolve names, validate
 ├── references.py  # Swift/ObjC strings, dynamic patterns, Swift symbols, IB, plists
 ├── duplicates.py  # size pre-filter + SHA-256 grouping
+├── png.py         # stdlib PNG decoder (zlib + struct); imports nothing from the package
+├── similarity.py  # opt-in: PNG fingerprints -> similar pairs across image sets
 ├── scanner.py     # AssetScanner: catalogs + references + duplicates -> AuditReport
 ├── cleaner.py     # plan_removal, apply_removal (the ONLY place that deletes), git check
 └── reporting.py   # Rich text and Markdown summary
@@ -41,8 +43,9 @@ action.yml  .github/workflows/{ci,publish}.yml  examples/SampleApp/  docs/ci.md
 ```
 
 Flow: `cli._prepare → _scan → AssetScanner.scan → [clean: plan_removal → worktree_state →
-apply_removal → _scan again] → render → _exit_for_findings`. Imports go one way:
-`cli → {scanner, cleaner, reporting} → {catalog, references, duplicates} → {config, models}`.
+apply_removal → _scan again] → render → _exit_for_findings`. Imports go one way: `cli →
+{scanner, cleaner, reporting} → {catalog, references, duplicates, similarity} → {config,
+models, png}`.
 
 ## Business rules
 
@@ -54,15 +57,24 @@ apply_removal → _scan again] → render → _exit_for_findings`. Imports go on
 - **Paths:** `PROJECT` defaults to the cwd; sources default to `PROJECT`; catalogs default
   to every `*.xcassets` under it (none found → exit `2`).
 - **Config:** auto-loaded only from `PROJECT/.asset-guard.toml` (no upward search). Keys:
-  `ignore`, `exclude-dirs`, `expected-scales`, `scan-interface-builder`; unknown keys are
-  errors. `exclude-dirs` adds to the defaults and matches directory names at any depth,
-  for both catalog discovery and the source scan.
+  `ignore`, `exclude-dirs`, `expected-scales`, `scan-interface-builder`, `similar-images`,
+  `similar-threshold` (0–64, default 10); unknown keys are errors. `exclude-dirs` adds to
+  the defaults and matches directory names at any depth, for both catalog discovery and
+  the source scan.
 - **Asset name:** the `.imageset` folder name, prefixed with parent folders only when
   they set `provides-namespace`. Ignore globs match that full name (`fnmatchcase`).
   Duplicate names are checked per catalog; the same name in two catalogs is fine.
 - **`clean`:** `applied` is true only with `--apply` **and** a non-empty plan (otherwise
   the git check is skipped). After deleting, the re-scan makes `summary` and `--fail-on`
   describe what remains; the `clean` section describes what was removed.
+- **Similar images** (`--similar-images` / `similar-images`, off by default) are a review
+  list only: never in `--fail-on`, `count_by_category`, `duplicate-count`, or `clean`.
+  Fingerprinted per variant (all traits except scale): the smallest PNG with a
+  fingerprint (flat or broken ones fall through), plus every PNG whose exact size another
+  set has; each file is decoded at most once. Each set pair keeps its closest files;
+  never a set with itself or sets that share a file or identical bytes. Bad image content
+  is skipped; `OSError` still propagates. Never test plane identity (`is`); use
+  `PngImage.gray`.
 
 ## Reference detection: `References.uses(name)` is True if the asset *might* be used
 
@@ -100,9 +112,11 @@ Renaming or removing one needs a version bump and an `action.yml` update.
 ```text
 xcassets_path (first catalog, legacy)  xcassets_paths[]  source_path  total_assets
 summary.{total_assets, used_assets_count, unused_assets_count, ignored_assets_count,
-         total_issues, total_duplicate_images, total_wasted_space_bytes}
+         total_issues, total_duplicate_images, total_wasted_space_bytes,
+         total_similar_images, similar_compared_assets_count}
 issues[].{asset_name, issue_type, detail, path}    duplicate_images[].{sha256,
          file_size_bytes, files[], wasted_space_bytes}
+similar_images[].{distance, assets[2].{asset_name, path, file, width, height}}
 clean.{applied, count, reclaimed_bytes, imagesets[].{asset_name, path, size_bytes}}
 ```
 
@@ -116,8 +130,8 @@ permission denied, `130` interrupted. `--summary-file` appends; `--report-json` 
 - Ruff `select = ["ALL"]` (minus docstrings), line length 100, `ty` warnings are errors
   (`src/` only). Fix the cause instead of adding `noqa`. Common trips: put exception text
   in a `msg` variable before `raise`; no `print`; boolean parameters are keyword-only.
-- Shared data models live in `models.py` as frozen dataclasses with no I/O. `models` and
-  `config` import nothing from the package.
+- Shared data models live in `models.py` as frozen dataclasses with no I/O. `models`,
+  `config`, and `png` import nothing from the package.
 - `pathlib.Path` everywhere, `encoding="utf-8"`, sorted (deterministic) output. Walk
   project trees with `Path.walk()` and prune `excluded_dirs`; no `rglob` over a project.
 - stdout carries only the report; diagnostics and errors go to stderr via `_fail` /
@@ -128,8 +142,11 @@ permission denied, `130` interrupted. `--summary-file` appends; `--report-json` 
 - pytest + `tmp_path`, no real Xcode projects. `test_scanner.py` also covers `catalog.py`
   and `duplicates.py`. CLI tests use `CliRunner` on `cli.app` and stub with
   `monkeypatch.setattr(cli, "run_audit", lambda *_args: report)` / `cli.worktree_state`.
-- `action-smoke` in `ci.yml` runs the action on `examples/SampleApp` and expects 11 assets:
-  9 used, 1 ignored, 1 unused (`unused_promo`, the only one removed), 1 duplicate group.
+  PNG fixtures are built in memory with `tests/png_builder.py` (no binary fixtures, no
+  Pillow); `test_similarity.py` also covers `catalog.imageset_variants`.
+- `action-smoke` in `ci.yml` runs the action on `examples/SampleApp` and expects 13 assets:
+  11 used, 1 ignored, 1 unused (`unused_promo`, the only one removed), 1 duplicate group,
+  and 1 similar pair (`brand_mark`, `brand_mark_reexport`) when `similar-images` is on.
 
 ## Change checklist
 
@@ -140,6 +157,7 @@ permission denied, `130` interrupted. `--summary-file` appends; `--report-json` 
 | `IssueType` | `IssueType.category`, `tests/test_models.py`, `README.md`, `docs/ci.md` |
 | JSON shape | `to_dict`, `tests/test_models.py`, the Python snippet in `action.yml` |
 | Action inputs/outputs | `action.yml`, the `action-smoke` job, `docs/ci.md` |
+| Fingerprint, thresholds, PNG decoder | `tests/test_png.py`, `tests/test_similarity.py`, `README.md`, `docs/ci.md` (changing the fingerprint changes what `distance` and `similar-threshold` mean) |
 | Version | `pyproject.toml`, `uv lock`, pinned `@vX.Y.Z` / `==X.Y.Z` in `README.md`, `docs/ci.md` (release tag must be `v` + version; never tag or release unless asked) |
 
 ## Known gaps
@@ -148,3 +166,6 @@ permission denied, `130` interrupted. `--summary-file` appends; `--report-json` 
   folder prefix) cannot be detected; users add them to `ignore`. JSON, YAML, `.strings`,
   and `project.pbxproj` are not scanned, nor is anything outside `--source`.
 - Only `.imageset` is scanned. Duplicate detection is byte-exact and per file, not per asset.
+  Similar-image detection is PNG-only (no JPEG, HEIC, PDF, SVG, or interlaced PNG; at
+  most 4,194,304 pixels and 16 MiB of scanline data), ignores colour profiles, and misses
+  crops, flips, and flat images; matches across scales are best-effort.

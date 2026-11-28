@@ -22,6 +22,8 @@ codes CI can act on. There are two ways to use it, and most teams want both:
   merge them in source instead.
 - **Never removed:** assets matching an `ignore` glob in `.asset-guard.toml` or
   `--ignore`.
+- **Never removed:** similar images (`--similar-images`). They are a review list only;
+  see [Similar images](#similar-images-opt-in).
 
 Detection is conservative. An asset counts as used if its name appears in **any**
 string literal, matches a dynamic name like `"icon_\(i)"` or `@"icon_%d"`, or matches a
@@ -77,6 +79,62 @@ duplicate names), `broken` (bad `Contents.json`, missing files or scales), and `
   on GitHub. On Jenkins, archive it or publish it.
 - Logs are plain text: colors turn off automatically when output is not a terminal,
   and `NO_COLOR` is respected.
+
+## Similar images (opt-in)
+
+Duplicate detection is byte-exact, so it misses an image that was exported twice or
+re-compressed by an optimiser. `--similar-images` also lists image sets whose PNGs look
+alike, for a person to confirm. Available in releases after v0.1.0.
+
+- **Turn it on** with the `--similar-images` flag (`audit` and `clean`), with
+  `similar-images = true` in `.asset-guard.toml`, or with the action input
+  `similar-images: "true"`. It is off by default.
+- **What is compared:** PNG files only, like with like. In each image set variant
+  (appearance, idiom, and so on) the smallest PNG with a usable fingerprint is compared,
+  plus every PNG whose exact pixel size another image set also has. So an `@2x` is
+  compared with an `@2x` even when one set also has a `1x` and the other does not.
+  Larger files of a size no other set has are not decoded. Each pair of image sets is
+  listed once, with its closest pair of files.
+- **Never paired:** a set with itself (its scales are the same picture by design), or
+  with a set it shares a file with. Byte-identical copies are already in the duplicates
+  report; sets that point at the same file on disk (a symlink, or a `../` path in
+  `Contents.json`) are in neither report.
+- **What is skipped:** JPEG, HEIC, PDF, SVG, interlaced PNGs, PNGs of more than 4,194,304
+  pixels or more than 16 MiB of uncompressed scanline data (2048x2048 RGBA is just over;
+  2048x2047 is compared), and flat
+  images (one solid colour, or fully transparent; the next size is tried instead).
+  Skipped files are not errors; `summary.similar_compared_assets_count` in the JSON
+  report says how many image sets had a PNG to compare. An unreadable PNG still ends the
+  run (exit `77` or `3`).
+- **Reading `distance`:** every pair has a distance from 0 to 576, the number of
+  fingerprint bits that differ. 0 means the same structure: usually the same pixels in
+  another encoding, or an exact 2x/3x upscale. Pairs up to 10 are listed; set
+  `similar-threshold` (0 to 64) in `.asset-guard.toml` to change that limit. Separately
+  drawn scales of antialiased art are often more than 10 apart, which is why files of
+  equal size are compared.
+- **Not matched:** images that differ only in colour (a red and a blue version of one
+  icon) and images with a different aspect ratio. Crops, flips, and colour-profile
+  conversions are missed too.
+- **Cost:** a few milliseconds per decoded icon (about 20 ms at 180x180); large PNGs take
+  up to about 0.8 s per megapixel. In a typical catalog most `@2x` and `@3x` sizes occur in several sets, so
+  most PNGs are decoded (each once). `clean --apply` compares twice (before and after
+  removal).
+- **Not a gate:** similar pairs are not a `--fail-on` category, do not change the
+  `duplicate-count` output, and are never removed. To act on them in GitHub Actions, use
+  the `similar-count` output:
+
+```yaml
+      - name: Audit assets
+        id: assets
+        uses: nguyen-ta-cuong/asset-guard@<release-after-v0.1.0>
+        with:
+          similar-images: "true"
+      - name: Ask for a review of similar images
+        if: steps.assets.outputs.similar-count != '0'
+        env:
+          SIMILAR: ${{ steps.assets.outputs.similar-count }}
+        run: echo "::warning title=asset-guard::$SIMILAR similar image pair(s); see the summary"
+```
 
 ## Git safety check
 
@@ -156,10 +214,11 @@ jobs:
 | `fail-on` | | e.g. `unused,duplicates` |
 | `config` | | Path to `.asset-guard.toml` |
 | `report-json` | `asset-guard-report.json` | JSON report path |
+| `similar-images` | `false` | Also list visually similar PNGs (review-only, after v0.1.0) |
 | `args` | | Extra CLI args, e.g. `--ignore promo_* --verbose` |
 
 Outputs: `exit-code`, `report-json`, `unused-count`, `duplicate-count`,
-`removed-count`.
+`removed-count`, `similar-count` (similar pairs; `0` unless `similar-images` is on).
 
 ---
 

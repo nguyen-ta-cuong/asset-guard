@@ -9,7 +9,10 @@ from asset_guard.models import (
     AuditReport,
     DuplicateImage,
     FindingCategory,
+    ImagesetFiles,
     IssueType,
+    SimilarImage,
+    SimilarImagePair,
 )
 
 
@@ -213,9 +216,12 @@ def test_audit_report_to_dict_empty(make_report):
             "total_issues": 0,
             "total_duplicate_images": 0,
             "total_wasted_space_bytes": 0,
+            "total_similar_images": 0,
+            "similar_compared_assets_count": 0,
         },
         "issues": [],
         "duplicate_images": [],
+        "similar_images": [],
     }
     assert json.loads(json.dumps(payload)) == payload
 
@@ -254,6 +260,8 @@ def test_audit_report_to_dict_populated(make_report):
             "total_issues": 1,
             "total_duplicate_images": 1,
             "total_wasted_space_bytes": 2000,
+            "total_similar_images": 0,
+            "similar_compared_assets_count": 0,
         },
         "issues": [
             {
@@ -271,6 +279,7 @@ def test_audit_report_to_dict_populated(make_report):
                 "wasted_space_bytes": 2000,
             }
         ],
+        "similar_images": [],
     }
     assert json.loads(json.dumps(payload)) == payload
 
@@ -310,3 +319,88 @@ def test_to_dict_handles_report_without_catalogs():
     report = AuditReport(xcassets_paths=[], source_path=Path(), total_assets=0, used_assets_count=0)
 
     assert report.to_dict()["xcassets_path"] == ""
+
+
+def _similar_pair() -> SimilarImagePair:
+    return SimilarImagePair(
+        first=SimilarImage(
+            asset_name="logo",
+            path=Path("MyApp/Assets.xcassets/logo.imageset"),
+            file=Path("MyApp/Assets.xcassets/logo.imageset/logo@2x.png"),
+            width=64,
+            height=64,
+        ),
+        second=SimilarImage(
+            asset_name="logo_new",
+            path=Path("MyApp/Assets.xcassets/logo_new.imageset"),
+            file=Path("MyApp/Assets.xcassets/logo_new.imageset/logo_new@2x.png"),
+            width=64,
+            height=48,
+        ),
+        distance=3,
+    )
+
+
+def test_similar_pair_serialises_to_the_documented_shape(make_report):
+    report = make_report()
+    report.similar_images = [_similar_pair()]
+    report.similar_compared_count = 2
+
+    payload = report.to_dict()
+
+    assert payload["similar_images"] == [
+        {
+            "distance": 3,
+            "assets": [
+                {
+                    "asset_name": "logo",
+                    "path": "MyApp/Assets.xcassets/logo.imageset",
+                    "file": "MyApp/Assets.xcassets/logo.imageset/logo@2x.png",
+                    "width": 64,
+                    "height": 64,
+                },
+                {
+                    "asset_name": "logo_new",
+                    "path": "MyApp/Assets.xcassets/logo_new.imageset",
+                    "file": "MyApp/Assets.xcassets/logo_new.imageset/logo_new@2x.png",
+                    "width": 64,
+                    "height": 48,
+                },
+            ],
+        }
+    ]
+    summary = payload["summary"]
+    assert isinstance(summary, dict)
+    assert summary["total_similar_images"] == 1
+    assert summary["similar_compared_assets_count"] == 2
+    assert json.loads(json.dumps(payload)) == payload
+
+
+@pytest.mark.parametrize(("compared", "expected"), [(5, 5), (0, 0), (None, 0)])
+def test_similar_compared_count_in_json(make_report, compared, expected):
+    report = make_report()
+    report.similar_compared_count = compared
+
+    summary = report.to_dict()["summary"]
+
+    assert isinstance(summary, dict)
+    assert summary["similar_compared_assets_count"] == expected
+
+
+def test_similar_pairs_are_not_a_fail_on_category(make_report):
+    report = make_report()
+    report.similar_images = [_similar_pair()]
+
+    assert report.count_by_category() == dict.fromkeys(FindingCategory, 0)
+
+
+def test_similarity_dataclasses_are_frozen():
+    pair = _similar_pair()
+    image_set = ImagesetFiles("logo", Path("logo.imageset"), [[Path("logo.imageset/a.png")]])
+
+    with pytest.raises(FrozenInstanceError):
+        pair.distance = 0  # ty: ignore[invalid-assignment]
+    with pytest.raises(FrozenInstanceError):
+        pair.first.width = 1  # ty: ignore[invalid-assignment]
+    with pytest.raises(FrozenInstanceError):
+        image_set.asset_name = "other"  # ty: ignore[invalid-assignment]

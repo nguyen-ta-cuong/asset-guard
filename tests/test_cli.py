@@ -8,8 +8,16 @@ from typer.testing import CliRunner
 
 from asset_guard import cli, main
 from asset_guard.cleaner import WorktreeState
-from asset_guard.models import AssetIssue, AuditReport, DuplicateImage, IssueType
+from asset_guard.models import (
+    AssetIssue,
+    AuditReport,
+    DuplicateImage,
+    IssueType,
+    SimilarImage,
+    SimilarImagePair,
+)
 from asset_guard.reporting import format_bytes
+from tests.png_builder import Encoding, disc, make_png
 
 runner = CliRunner()
 
@@ -86,6 +94,7 @@ def test_command_help_lists_ci_options(command):
         "--fail-on",
         "--report-json",
         "--summary-file",
+        "--similar-images",
     ]:
         assert option in help_text, option
 
@@ -631,3 +640,186 @@ def test_cli_end_to_end_with_real_scanner(xcode_project):
     assert payload["summary"]["used_assets_count"] == 1
     issue_types = {issue["issue_type"] for issue in payload["issues"]}
     assert issue_types == {"incomplete_scales", "unused"}
+
+
+# --- similar images --------------------------------------------------------------
+
+
+@pytest.fixture
+def similar_project(xcode_project):
+    """Two referenced image sets holding the same pixels, encoded differently."""
+    project_root, xcassets, sources = xcode_project
+    encodings = {
+        "brand": (Encoding(level=9), Encoding(level=9)),
+        "brand_copy": (Encoding(color_type=3), Encoding(filters=(4,), level=1)),
+    }
+    for name, (small, large) in encodings.items():
+        imageset = xcassets / f"{name}.imageset"
+        imageset.mkdir()
+        (imageset / f"{name}@2x.png").write_bytes(make_png(disc(32), small))
+        (imageset / f"{name}@3x.png").write_bytes(make_png(disc(48), large))
+        (imageset / "Contents.json").write_text(
+            json.dumps(
+                {
+                    "images": [
+                        {"filename": f"{name}@{scale}.png", "idiom": "universal", "scale": scale}
+                        for scale in ("2x", "3x")
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+    (sources / "View.swift").write_text('Image("brand")\nImage(.brandCopy)\n', encoding="utf-8")
+    return project_root, xcassets
+
+
+def _similar_names(payload: dict) -> list[tuple[int, list[str]]]:
+    return [
+        (pair["distance"], [side["asset_name"] for side in pair["assets"]])
+        for pair in payload["similar_images"]
+    ]
+
+
+def test_similar_images_flag_reports_pairs_without_failing(similar_project):
+    project_root, _xcassets = similar_project
+
+    result = runner.invoke(
+        cli.app,
+        ["audit", str(project_root), "--similar-images", "--format", "json", "--fail-on", "any"],
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert _similar_names(payload) == [(0, ["brand", "brand_copy"])]
+    assert payload["summary"]["total_similar_images"] == 1
+    assert payload["summary"]["similar_compared_assets_count"] == 2
+    assert payload["summary"]["used_assets_count"] == 2
+    assert payload["issues"] == []
+    assert payload["duplicate_images"] == []
+
+
+def test_similar_images_are_off_by_default(similar_project):
+    project_root, _xcassets = similar_project
+
+    result = runner.invoke(cli.app, ["audit", str(project_root), "--format", "json"])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["similar_images"] == []
+    assert payload["summary"]["total_similar_images"] == 0
+    assert payload["summary"]["similar_compared_assets_count"] == 0
+
+
+def test_similar_images_can_be_enabled_in_config(similar_project):
+    project_root, _xcassets = similar_project
+    (project_root / ".asset-guard.toml").write_text("similar-images = true\n", encoding="utf-8")
+
+    result = runner.invoke(cli.app, ["audit", str(project_root), "--format", "json"])
+
+    assert result.exit_code == 0
+    assert _similar_names(json.loads(result.stdout)) == [(0, ["brand", "brand_copy"])]
+
+
+def test_invalid_similar_threshold_is_usage_error(similar_project):
+    project_root, _xcassets = similar_project
+    (project_root / ".asset-guard.toml").write_text("similar-threshold = 99\n", encoding="utf-8")
+
+    result = runner.invoke(cli.app, ["audit", str(project_root), "--similar-images"])
+
+    assert result.exit_code == cli.EXIT_USAGE_ERROR
+    stderr = " ".join(result.stderr.split())  # the message holds a long path and may wrap
+    assert "'similar-threshold' must be an integer from 0 to 64" in stderr
+    assert "similar-threshold" in stderr.split("Solutions:")[1]
+
+
+@pytest.mark.parametrize(("flag", "shown"), [(["--similar-images"], True), ([], False)])
+def test_verbose_mentions_similarity_only_when_on(similar_project, flag, shown):
+    project_root, _xcassets = similar_project
+
+    result = runner.invoke(cli.app, ["audit", str(project_root), "--format", "json", "-v", *flag])
+
+    assert result.exit_code == 0
+    assert ("Comparing PNGs for similar images (threshold 10)" in result.stderr) is shown
+    assert "Comparing PNGs" not in result.stdout
+
+
+def test_clean_reports_similar_images_but_never_removes_them(similar_project):
+    project_root, xcassets = similar_project
+    orphan = _add_imageset(xcassets, "orphan")
+
+    dry_run = runner.invoke(
+        cli.app, ["clean", str(project_root), "--similar-images", "--format", "json"]
+    )
+    applied = runner.invoke(
+        cli.app,
+        ["clean", str(project_root), "--similar-images", "--apply", "--force", "--format", "json"],
+    )
+
+    assert dry_run.exit_code == 0
+    dry_payload = json.loads(dry_run.stdout)
+    assert _similar_names(dry_payload) == [(0, ["brand", "brand_copy"])]
+    assert [item["asset_name"] for item in dry_payload["clean"]["imagesets"]] == ["orphan"]
+    assert applied.exit_code == 0
+    applied_payload = json.loads(applied.stdout)
+    assert applied_payload["clean"]["applied"] is True
+    assert applied_payload["clean"]["count"] == 1
+    assert _similar_names(applied_payload) == [(0, ["brand", "brand_copy"])]
+    assert not orphan.exists()
+    assert (xcassets / "brand.imageset").is_dir()
+    assert (xcassets / "brand_copy.imageset").is_dir()
+
+
+def test_clean_text_mentions_similar_pairs(similar_project):
+    project_root, _xcassets = similar_project
+
+    result = runner.invoke(cli.app, ["clean", str(project_root), "--similar-images", "--no-color"])
+
+    assert result.exit_code == 0
+    assert "1 similar image pair(s) to review" in result.stdout
+
+
+def test_bracketed_asset_names_do_not_break_text_output(xcode_project):
+    project_root, xcassets, _sources = xcode_project
+    folder = xcassets / "x["
+    folder.mkdir()
+    (folder / "Contents.json").write_text(
+        json.dumps({"properties": {"provides-namespace": True}}), encoding="utf-8"
+    )
+    for parent, name, encoding in [(folder, "]y", Encoding()), (xcassets, "z", Encoding(level=1))]:
+        imageset = parent / f"{name}.imageset"
+        imageset.mkdir()
+        (imageset / "a@2x.png").write_bytes(make_png(disc(32), encoding))
+        (imageset / "Contents.json").write_text(
+            json.dumps({"images": [{"filename": "a@2x.png", "idiom": "universal", "scale": "2x"}]}),
+            encoding="utf-8",
+        )
+
+    audit = runner.invoke(cli.app, ["audit", str(project_root), "--similar-images", "--no-color"])
+    dry_run = runner.invoke(cli.app, ["clean", str(project_root), "--no-color"])
+
+    assert audit.exit_code == 0, audit.output
+    assert "x[/]y" in audit.stdout
+    assert "Similar Images (review manually)" in audit.stdout
+    assert dry_run.exit_code == 0, dry_run.output
+    assert "x[/]y" in dry_run.stdout
+
+
+def test_stubbed_similar_pair_renders_and_never_fails(xcode_project, monkeypatch):
+    project_root, xcassets, _sources = xcode_project
+    report = _fake_report(xcassets, project_root)
+    report.similar_images = [
+        SimilarImagePair(
+            SimilarImage("a", xcassets / "a.imageset", xcassets / "a.imageset/a@2x.png", 8, 8),
+            SimilarImage("b", xcassets / "b.imageset", xcassets / "b.imageset/b@2x.png", 8, 8),
+            2,
+        )
+    ]
+    report.similar_compared_count = 2
+    _stub_scan(monkeypatch, report)
+
+    result = runner.invoke(cli.app, ["audit", str(project_root), "--no-color", "--fail-on", "any"])
+
+    assert result.exit_code == 0
+    assert "Similar Images (review manually)" in result.stdout
+    assert "Similar pairs: 1 (2 PNG image sets compared)" in result.stdout
+    assert "a.imageset" in result.stdout

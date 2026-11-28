@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -42,8 +43,8 @@ def render_text_report(report: AuditReport, console: Console) -> None:
     )
 
     summary_lines = [
-        *(f"Catalog:       {path}" for path in report.xcassets_paths),
-        f"Source:        {report.source_path}",
+        *(f"Catalog:       {escape(str(path))}" for path in report.xcassets_paths),
+        f"Source:        {escape(str(report.source_path))}",
         f"Total assets:  {report.total_assets}",
         f"Used assets:   {report.used_assets_count}",
         f"Unused assets: {len(report.unused_assets)}",
@@ -51,6 +52,7 @@ def render_text_report(report: AuditReport, console: Console) -> None:
         f"Issues:        {len(report.issues)}",
         f"Duplicates:    {len(report.duplicate_images)}",
         f"Wasted space:  {format_bytes(report.total_wasted_space_bytes)}",
+        *_similar_summary(report),
     ]
     console.print(
         Panel.fit(
@@ -69,10 +71,10 @@ def render_text_report(report: AuditReport, console: Console) -> None:
         issues_table.add_column("Path", style="dim")
         for issue in report.issues:
             issues_table.add_row(
-                issue.asset_name,
+                escape(issue.asset_name),
                 issue.issue_type,
-                issue.detail,
-                display_path(issue.path, report.source_path),
+                escape(issue.detail),
+                escape(display_path(issue.path, report.source_path)),
             )
         console.print(issues_table)
 
@@ -86,12 +88,44 @@ def render_text_report(report: AuditReport, console: Console) -> None:
             duplicates_table.add_row(
                 duplicate.sha256[:SHORT_SHA_LENGTH],
                 "\n".join(
-                    display_path(file_path, report.source_path) for file_path in duplicate.files
+                    escape(display_path(path, report.source_path)) for path in duplicate.files
                 ),
                 format_bytes(duplicate.file_size_bytes),
                 format_bytes(duplicate.wasted_space_bytes),
             )
         console.print(duplicates_table)
+
+    _render_similar(report, console)
+
+
+def _similar_summary(report: AuditReport) -> list[str]:
+    if report.similar_compared_count is None:
+        return []
+    count = len(report.similar_images)
+    return [f"Similar pairs: {count} ({report.similar_compared_count} PNG image sets compared)"]
+
+
+def _render_similar(report: AuditReport, console: Console) -> None:
+    if not report.similar_images:
+        return
+    table = Table(title="Similar Images (review manually)")
+    table.add_column("Distance", justify="right", style="magenta")
+    table.add_column("Assets", style="cyan")
+    table.add_column("Files", style="dim")
+    table.add_column("Pixels", justify="right")
+    for pair in report.similar_images:
+        sides = (pair.first, pair.second)
+        table.add_row(
+            str(pair.distance),
+            "\n".join(escape(side.asset_name) for side in sides),
+            "\n".join(escape(display_path(side.file, report.source_path)) for side in sides),
+            "\n".join(f"{side.width}x{side.height}" for side in sides),
+        )
+    console.print(table)
+    console.print(
+        f"[yellow]⚠ {len(report.similar_images)} similar image pair(s) to review. "
+        "This is a heuristic: it never fails --fail-on and nothing is removed.[/]"
+    )
 
 
 def render_clean_report(
@@ -109,9 +143,9 @@ def render_clean_report(
         table.add_column("Path", style="dim")
         for candidate in plan.candidates:
             table.add_row(
-                candidate.asset_name,
+                escape(candidate.asset_name),
                 format_bytes(candidate.size_bytes),
-                display_path(candidate.path, report.source_path),
+                escape(display_path(candidate.path, report.source_path)),
             )
         console.print(table)
 
@@ -138,6 +172,11 @@ def render_clean_report(
         console.print(
             f"[yellow]⚠ {counts[FindingCategory.BROKEN]} broken image set issue(s). "
             "Run `asset-guard audit` for details.[/]"
+        )
+    if report.similar_images:
+        console.print(
+            f"[yellow]⚠ {len(report.similar_images)} similar image pair(s) to review. "
+            "Run `asset-guard audit --similar-images` for details.[/]"
         )
 
 
@@ -169,6 +208,7 @@ def render_markdown_summary(
         f"| Duplicate findings | {counts[FindingCategory.DUPLICATES]} |",
         f"| Wasted space (duplicates) | {format_bytes(report.total_wasted_space_bytes)} |",
         f"| Broken image set issues | {counts[FindingCategory.BROKEN]} |",
+        *_similar_metric(report),
     ]
 
     if plan is not None and plan.candidates:
@@ -215,4 +255,26 @@ def render_markdown_summary(
             *_md_list([f"`{i.asset_name}` ({i.issue_type}): {i.detail}" for i in other]),
         ]
 
+    lines += _similar_markdown(report)
     return "\n".join(lines) + "\n"
+
+
+def _similar_metric(report: AuditReport) -> list[str]:
+    if report.similar_compared_count is None:
+        return []
+    return [f"| Similar image pairs (review) | {len(report.similar_images)} |"]
+
+
+def _similar_markdown(report: AuditReport) -> list[str]:
+    if not report.similar_images:
+        return []
+    entries = [
+        f"distance {pair.distance}: "
+        + " and ".join(
+            f"`{side.asset_name}` (`{display_path(side.file, report.source_path)}`, "
+            f"{side.width}x{side.height})"
+            for side in (pair.first, pair.second)
+        )
+        for pair in report.similar_images
+    ]
+    return ["", "### Similar images (review manually)", "", *_md_list(entries)]
