@@ -146,16 +146,16 @@ def imageset_variants(imageset_dir: Path) -> list[list[Path]]:
     """Group an image set's existing files by variant: every `Contents.json` trait but scale.
 
     Scales of one variant are the same picture by design; appearances, idioms, and other
-    traits may be different pictures. Returns nothing when `Contents.json` is unusable.
+    traits may be different pictures. Returns nothing when `Contents.json` is unusable,
+    by the same rule as `parse_imageset`: such a set has no files in the duplicates
+    report either, so it could not be recognised as a byte-identical copy.
     """
     data = _load_json_dict(imageset_dir / "Contents.json")
     images = data.get("images") if data is not None else None
-    if not isinstance(images, list):
+    if not isinstance(images, list) or not all(isinstance(entry, dict) for entry in images):
         return []
     groups: dict[str, dict[Path, Path]] = defaultdict(dict)
     for entry in images:
-        if not isinstance(entry, dict):
-            continue
         filename = entry.get("filename")
         if not isinstance(filename, str) or not filename.strip():
             continue

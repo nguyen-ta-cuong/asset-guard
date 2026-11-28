@@ -669,11 +669,21 @@ def test_imageset_variants_dedupe_and_skip_unusable_entries(tmp_path):
             {"filename": "   ", "idiom": "universal"},
             {"filename": 7, "idiom": "universal"},
             {"filename": "missing.png", "idiom": "universal"},
-            "not-a-dict",
         ],
     )
 
     assert catalog.imageset_variants(imageset) == [[imageset / "a.png"]]
+
+
+def test_imageset_variants_reject_non_object_entries_like_parse_imageset(tmp_path):
+    # `parse_imageset` reports such a set as invalid and gives its files to nobody, so the
+    # duplicates check never sees them: comparing them here could list a byte-identical
+    # copy as "similar".
+    entries = [{"filename": "a.png", "idiom": "universal", "scale": "2x"}, "not-a-dict"]
+    imageset = _write_set(tmp_path, "a", {"a.png": b"x"}, entries=entries)
+
+    assert catalog.imageset_variants(imageset) == []
+    assert catalog.parse_imageset(imageset).existing_files == []
 
 
 @pytest.mark.parametrize(
