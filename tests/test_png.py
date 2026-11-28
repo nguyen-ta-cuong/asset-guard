@@ -468,6 +468,8 @@ def test_trailing_bytes_after_the_zlib_stream_or_iend_are_ignored():
         (png.PngHeader(4096, 1024, 1, 0, interlaced=False), True),
         (png.PngHeader(4096, 1025, 1, 0, interlaced=False), False),
         (png.PngHeader(2048, 2047, 8, 6, interlaced=False), True),
+        # Exactly the pixel cap, but one filter byte per row puts it over the byte cap.
+        (png.PngHeader(2048, 2048, 8, 6, interlaced=False), False),
     ],
     ids=[
         "normal",
@@ -479,6 +481,7 @@ def test_trailing_bytes_after_the_zlib_stream_or_iend_are_ignored():
         "packed_at_pixel_limit",
         "packed_one_row_over",
         "rgba_just_under_both_limits",
+        "rgba_2048_square_just_over",
     ],
 )
 def test_is_decodable(header, expected):
