@@ -206,7 +206,7 @@ def _cell_sums(image: PngImage) -> tuple[Grid, Grid, tuple[int, int, int, int]]:
             else:
                 weighted = list(map(mul, weights, alpha_row[first:stop]))
             red_sum = int(sumprod(red[first:stop], weighted))
-            if red is green:
+            if image.gray:
                 green_sum = blue_sum = red_sum
             else:
                 green_sum = int(sumprod(green[first:stop], weighted))

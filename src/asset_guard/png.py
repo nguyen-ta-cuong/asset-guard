@@ -29,7 +29,8 @@ _MATCH_TO_ALPHA = bytes([255, 0]) + bytes([255]) * 254
 _AND_255 = (255).__and__
 
 # One decoded row: red, green, blue, alpha as 8-bit planes; alpha is None when opaque.
-# Grey images return the same object for red, green, and blue.
+# Use `PngImage.gray`, never object identity, to tell that the three colour planes are equal:
+# `bytes.translate` returns its input object when a palette maps a row onto itself.
 Planes = tuple[bytes, bytes, bytes, bytes | None]
 PlaneReader = Callable[[bytes], Planes]
 
@@ -54,6 +55,7 @@ class PngImage(NamedTuple):
     width: int
     height: int
     rows: list[Planes]
+    gray: bool = False  # colour types 0 and 4: red, green, and blue hold the same values
 
 
 class _InvalidPngError(ValueError):
@@ -101,9 +103,11 @@ def decode(data: bytes, *, max_raw_bytes: int = MAX_RAW_BYTES) -> PngImage | Non
     if header is None or not is_decodable(header, max_raw_bytes=max_raw_bytes):
         return None
     try:
-        return PngImage(header.width, header.height, _decode_rows(data, header))
+        rows = _decode_rows(data, header)
     except (_InvalidPngError, zlib.error):
         return None
+    gray = header.color_type in {_GRAY, _GRAY_ALPHA}
+    return PngImage(header.width, header.height, rows, gray=gray)
 
 
 def load(path: Path, *, max_raw_bytes: int = MAX_RAW_BYTES) -> PngImage | None:

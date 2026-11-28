@@ -173,13 +173,22 @@ def test_split_idat_decodes_like_a_single_chunk():
     assert _pixels(split) == pixels
 
 
-def test_gray_rows_share_one_plane_object():
-    image = png.decode(make_png(_pattern(0, 8), Encoding(color_type=0)))
+@pytest.mark.parametrize(("color_type", "gray"), [(0, True), (4, True), (2, False), (6, False)])
+def test_gray_color_types_are_flagged(color_type, gray):
+    image = png.decode(make_png(_pattern(0, 8), Encoding(color_type=color_type)))
 
     assert image is not None
-    red, green, blue, alpha = image.rows[0]
-    assert red is green is blue
-    assert alpha is None
+    assert image.gray is gray
+    red, green, blue, _alpha = image.rows[0]
+    assert red == green == blue
+
+
+def test_gray_looking_palette_is_not_flagged_gray():
+    # Equal channels by value are not enough: only the colour type sets the flag.
+    image = png.decode(make_png(_pattern(0, 8), Encoding(color_type=3)))
+
+    assert image is not None
+    assert image.gray is False
 
 
 def test_opaque_palette_has_no_alpha_plane():

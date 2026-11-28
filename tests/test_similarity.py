@@ -52,6 +52,15 @@ def _marked_disc() -> Image:
     return pixels
 
 
+def _blue_banner() -> Image:
+    """A pure blue (0, 0, 255) field with a white bar; blue comes first, so palette index 0."""
+    white = (255, 255, 255, 255)
+    return [
+        [white if 20 <= y < 28 and 8 <= x < 40 else (0, 0, 255, 255) for x in range(48)]
+        for y in range(48)
+    ]
+
+
 def _scale(filename: str) -> str:
     for scale in ("3x", "2x"):
         if f"@{scale}" in filename.lower():
@@ -106,6 +115,44 @@ def _dark(filename: str) -> dict[str, object]:
 
 
 # --- fingerprint -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bit_depth", [8, 1])
+def test_palette_rows_that_match_their_own_indices_keep_every_channel(bit_depth):
+    # A blue row is all index 0, so its red and green planes come out unchanged by
+    # bytes.translate (the very same object): only an explicit grey flag is safe.
+    palette = _fingerprint(_blue_banner(), Encoding(color_type=3, bit_depth=bit_depth))
+    rgb = _fingerprint(_blue_banner(), Encoding(color_type=2))
+
+    assert palette == rgb
+    assert rgb.color[2] > 200
+    assert comparable(palette, rgb)
+
+
+def test_rgb_and_palette_re_export_pair_end_to_end(tmp_path):
+    original = _image_set(
+        tmp_path, "banner", {"banner@2x.png": make_png(_blue_banner(), Encoding(color_type=2))}
+    )
+    optimised = _image_set(
+        tmp_path,
+        "banner_optimised",
+        {"banner_optimised@2x.png": make_png(_blue_banner(), Encoding(color_type=3))},
+    )
+
+    assert _names(_find([original, optimised])[0]) == [(0, "banner", "banner_optimised")]
+
+
+def test_gray_images_use_one_plane_for_all_channels():
+    image = png.decode(make_png(gradient(16, 16), Encoding(color_type=0)))
+    colour = png.decode(make_png(gradient(16, 16), Encoding(color_type=2)))
+
+    assert image is not None
+    assert colour is not None
+    assert image.gray
+    assert not colour.gray
+    mark = similarity.fingerprint(image)
+    assert mark is not None
+    assert mark.color[0] == mark.color[1] == mark.color[2]
 
 
 @pytest.mark.parametrize(
