@@ -147,7 +147,11 @@ def test_round_trip_every_color_type_and_depth(color_type, bit_depth):
 
 
 @pytest.mark.parametrize("filters", [(0,), (1,), (2,), (3,), (4,), (4, 3, 2, 1, 0)])
-@pytest.mark.parametrize(("color_type", "bit_depth"), [(6, 8), (0, 1)])
+@pytest.mark.parametrize(
+    ("color_type", "bit_depth"),
+    [(0, 1), (4, 8), (0, 16), (2, 8), (6, 8), (2, 16), (6, 16)],
+    ids=["bpp_1_packed", "bpp_2_gray_alpha", "bpp_2_gray16", "bpp_3", "bpp_4", "bpp_6", "bpp_8"],
+)
 def test_every_filter_type(filters, color_type, bit_depth):
     pixels = _pattern(color_type, bit_depth)
     encoding = Encoding(color_type=color_type, bit_depth=bit_depth, filters=filters)
@@ -255,6 +259,55 @@ def test_rgb_trns_too_short_is_rejected():
     assert png.decode(make_png(gradient(9, 5), encoding)) is None
 
 
+@pytest.mark.parametrize(
+    ("color_type", "exact", "high_bytes_only", "decoded"),
+    [
+        (2, (0x1234, 0x5678, 0x9ABC), (0x12FF, 0x56FF, 0x9AFF), (0x12, 0x56, 0x9A)),
+        (0, (0x1234,), (0x12FF,), (0x12, 0x12, 0x12)),
+    ],
+    ids=["rgb", "gray"],
+)
+def test_16_bit_color_key_must_match_both_bytes(color_type, exact, high_bytes_only, decoded):
+    # Planes keep only the high byte, but the key is compared on the full 16-bit sample.
+    samples = struct.pack(f">{2 * len(exact)}H", *exact, *high_bytes_only)
+    data = (
+        _header(width=2, height=1, bit_depth=16, color_type=color_type)
+        + chunk(b"tRNS", struct.pack(f">{len(exact)}H", *exact))
+        + chunk(b"IDAT", zlib.compress(b"\x00" + samples))
+        + _IEND
+    )
+
+    assert _pixels(png.decode(data)) == [[(*decoded, 0), (*decoded, 255)]]
+
+
+def _palette_png(indices: bytes, transparency: bytes | None = None) -> bytes:
+    # Two palette entries; any index of 2 or more is out of range.
+    trns = chunk(b"tRNS", transparency) if transparency is not None else b""
+    return (
+        _header(width=len(indices), height=1, color_type=3)
+        + chunk(b"PLTE", bytes([10, 20, 30, 40, 50, 60]))
+        + trns
+        + chunk(b"IDAT", zlib.compress(b"\x00" + indices))
+        + _IEND
+    )
+
+
+@pytest.mark.parametrize("transparency", [None, b"\x00\x80"], ids=["opaque", "with_trns"])
+def test_palette_index_out_of_range_decodes_as_opaque_black(transparency):
+    pixels = _pixels(png.decode(_palette_png(bytes([0, 1, 5, 255]), transparency)))
+
+    first_alpha, second_alpha = (255, 255) if transparency is None else (0, 128)
+    assert pixels == [
+        [(10, 20, 30, first_alpha), (40, 50, 60, second_alpha), (0, 0, 0, 255), (0, 0, 0, 255)]
+    ]
+
+
+def test_trns_longer_than_the_palette_is_tolerated():
+    pixels = _pixels(png.decode(_palette_png(bytes([0, 1]), b"\x00\x80\x07\x07")))
+
+    assert pixels == [[(10, 20, 30, 0), (40, 50, 60, 128)]]
+
+
 # --- malformed data --------------------------------------------------------------
 
 
@@ -325,6 +378,36 @@ def test_unknown_chunk_with_wrong_crc_is_ignored():
     data = make_png(disc(16), Encoding(extra_chunks=(broken,)))
 
     assert _pixels(png.decode(data)) == disc(16)
+
+
+def _corrupt_crc(data: bytes, kind: bytes) -> bytes:
+    start = data.index(kind)
+    crc = start + 4 + int.from_bytes(data[start - 4 : start], "big")
+    return data[:crc] + bytes([data[crc] ^ 0xFF]) + data[crc + 1 :]
+
+
+@pytest.mark.parametrize("kind", [b"IHDR", b"PLTE", b"tRNS", b"IDAT"])
+def test_bad_crc_on_a_checked_chunk_returns_none(kind):
+    data = make_png(disc(16), Encoding(color_type=3))  # has PLTE and tRNS
+    assert png.decode(data) is not None
+
+    assert png.decode(_corrupt_crc(data, kind)) is None
+
+
+def test_empty_idat_chunks_add_nothing():
+    pixels = disc(16)
+    data = make_png(pixels, Encoding(extra_chunks=(chunk(b"IDAT", b""),)))
+
+    assert _pixels(png.decode(data)) == pixels
+    assert png.decode(_with_idat(b"")) is None  # an empty IDAT alone has no image data
+
+
+def test_trailing_bytes_after_the_zlib_stream_or_iend_are_ignored():
+    raw = (b"\x00" + bytes(16)) * 3  # the default 4x3 RGBA header: transparent black
+
+    data = _with_idat(zlib.compress(raw) + b"trailing junk") + b"more junk after IEND"
+
+    assert _pixels(png.decode(data)) == [[(0, 0, 0, 0)] * 4] * 3
 
 
 # --- header-only checks and disk -------------------------------------------------
